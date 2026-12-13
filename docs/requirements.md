@@ -38,6 +38,7 @@ The guiding constraint: **the compiler must exploit fixed model weights, not mer
 | OPT-10 | Pareto optimization across power, performance, area **and model quality** (see `QUA-01`). | I.5 |
 | OPT-11 | Multi-die model partitioning. | III |
 | OPT-12 | Metal-layer-only model specialization where the process supports it. | III |
+| OPT-13 | Deployment profile as a compiler input: an objective and constraints (area, power, minimum tokens per second, concurrent sessions, context length), so the same model can be compiled for a datacenter or for a single card. No deployment is assumed by default. | I.5 |
 
 ## Numerics (`NUM`)
 

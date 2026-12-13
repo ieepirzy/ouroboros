@@ -64,16 +64,36 @@ Open source (Apache-2.0), one author. Paper: [arXiv 2608.26206](https://arxiv.or
 - A measured comparison against a conventional SRAM-plus-multiplier design. We did not find one in the repository. **[ours]**
 - Anything beyond one die.
 
-## What ouroboros should take from Ankhdjet
+## What is worth taking from Ankhdjet
 
-**[ours]** throughout.
+**[ours]** throughout. Ankhdjet is one design, built for ternary models on one process. Nothing here assumes its choices are optimal, and nothing in ouroboros should depend on it. These are ideas to take, test and replace.
 
-1. **The macro contract answers our ROM probe.** Ankhdjet draws the line between compiler and process at a hard macro with a fixed interface: wordlines in, bitline pairs out, a precharge control, and six views (GDS, LEF, Liberty, blackbox Verilog, LVS netlist, simulation image). The ROM is not expressed as memory in the IR. It is a blackbox module plus a side file. In our stack that is `hw.module.extern` and `hw.instance`, both of which xDSL already has. This removes the "xDSL has no memory ops" gap noted in [ADR 0001](adr/0001-ir-framework.md) for ROMs.
-2. **Target their contract as a backend before inventing a cell.** A signed-off, Apache-2.0, one-transistor ROM on SKY130 exists. Emitting `.wmat` mask programs (a text grid of `+`, `-`, `0`) from our IR is a small job and gives us a dense backend years before we could build one.
-3. **Add a hardware-order model to the verification chain.** Their chain is PyTorch → NumPy → a model that computes in the fabric's order → RTL. The third stage localizes bugs: a mismatch is either in the maths or in the schedule, never both.
+1. **The shape of a macro contract.** Ankhdjet draws the line between compiler and process at a hard macro with a fixed interface: wordlines in, bitline pairs out, a precharge control, and six views (GDS, LEF, Liberty, blackbox Verilog, LVS netlist, simulation image). The ROM is not expressed as memory in the IR. It is a blackbox module plus a side file. In our stack that is `hw.module.extern` and `hw.instance`, both of which xDSL already has. This removes the "xDSL has no memory ops" gap noted in [ADR 0001](adr/0001-ir-framework.md) for ROMs, whichever cell sits behind the contract.
+2. **Weight storage as a pluggable backend** (`CMP-09`). Their one-transistor ternary cell is one possible backend. Others: synthesized shift-and-add logic, a multi-bit cell, a ROM cell of our own, and later stacked or analog storage. Emitting their mask format (a text grid of `+`, `-`, `0`) is a cheap way to get one dense backend early, and a cheap one to drop.
+3. **A hardware-order model in the verification chain.** Their chain is PyTorch → NumPy → a model that computes in the fabric's order → RTL. The third stage localizes bugs: a mismatch is either in the maths or in the schedule, never both.
 4. **Refuse rather than quantize silently.** Their measurement: re-deriving ternary values from the float master weights reproduces 98.47% of the released ones. A near twin of a model is a different model.
 5. **Label estimates as estimates.** Bracketed low/mid/high values, and "calibrated estimate, not silicon" next to every such number.
-6. **Their findings are free lessons.** Digital full-swing readout beat analog comparators. Chip area is dominated by the readout, not the cells. At 7 nm, shallow bitlines buy 3.7× the throughput for 11% more area. Their DRC and LVS failure catalogues document mistakes we would otherwise repeat.
+6. **Their measurements as data points, not conclusions.** Digital full-swing readout beat analog comparators on SKY130. Chip area was dominated by the readout, not the cells. In their 7 nm model, shallow bitlines buy 3.7× the throughput for 11% more area. Each of these could come out differently with another cell, node or weight format.
+
+### Their physical verification method
+
+Worth adopting before any tapeout that contains hand-assembled layout. **[source: `docs/lvs_root_cause.md`]** for the facts, **[ours]** for the scope.
+
+They hit three electrical shorts that design-rule checking could not flag, because a short is legal geometry:
+
+| Short | Why nothing caught it |
+|---|---|
+| A +1 via stack ended on the cell edge and touched the neighbouring cell's −1 jog, shorting adjacent bitlines on every even row | Each cell was clean alone. The short only existed once cells abutted |
+| A well strip overlapped transistor diffusion inside the comparator block, shorting internal nodes to the supply | Chip-level LVS treated the block as a black box |
+| A tap tie painted at block level landed on an output wire, merging all 16 comparator outputs into the supply | The block was published without LVS, and the symptom was misread as a known harmless class |
+
+The rules they drew from it:
+
+- Every hand-assembled level (cell, row, block, macro, chip) is flat-extracted and compared against its own generated transistor-level schematic. A level that is a black box to the level above is a place for a short to hide.
+- A build does not publish unless its own LVS matches.
+- Every LVS mismatch is traced to a named net before it is dismissed.
+
+**Scope.** These failures come from custom layout: abutting hand-drawn cells, programming by via placement, painting over existing geometry. A design made only of standard cells through LibreLane does not have that exposure, because the tools generate the layout and run LVS on it. So this applies to ouroboros from the moment we build or modify a custom cell or macro, and to any mask-programming pass we write, since writing vias from a weight matrix is exactly the step that produced the first short.
 
 ## Where ouroboros is different
 
@@ -88,11 +108,33 @@ Open source (Apache-2.0), one author. Paper: [arXiv 2608.26206](https://arxiv.or
 Two consequences for the roadmap:
 
 - **Phase I.5 first silicon overlaps with what Ankhdjet has already submitted** (a small ROM array with shared accumulation on Tiny Tapeout). Repeating it adds little. A first chip should carry something they have not built: a multi-bit cell, or hardwired and baseline side by side.
-- **"First open compiler for hardwired weights" is taken.** The accurate framing is the layer above: the general compiler, with dense ROM as one backend.
+- **"First open compiler for hardwired weights" is taken.** That does not change what we are building: our own general compiler, with our own design choices, for models and scales theirs does not address.
+
+## Choosing what to optimize for
+
+**[ours]**, except where marked. The compiler must not assume one kind of deployment. A datacenter chip and a chip for one machine want different things from the same model:
+
+| | Datacenter | Appliance or PC card |
+|---|---|---|
+| Objective | Tokens per second per mm² and per watt, across many sessions | Fit in a fixed area and power budget; cost |
+| Concurrency | Many sessions, pipeline kept full | One or a few |
+| Dial setting | Small `k`, more readout, more pipelining | Large `k`, least area |
+| Likely limit | Power, and KV cache for every session | Area, and KV cache for one long context |
+
+Ankhdjet's 7 nm model gives a feel for the size of the trade. Going from 512 rows per bitline to 16 raises throughput about 19× for about 1.7× the area. **[derived from `docs/results.md`]** Throughput is cheap in area once the cells and the KV cache set a floor. It is not cheap in power, which scales with tokens per second.
+
+So the deployment is a compiler input, not a design assumption: an objective plus constraints (area, power, minimum tokens per second, number of sessions, context length). This is recorded as requirement `OPT-13`.
 
 ## The 500–1000B target
 
-GLM-5.3 as the worked example: 753B parameters in total, about 40B active per token, 78 layers of which 75 are mixture-of-experts with 256 routed experts and top-8 routing, sparse attention that selects 2,048 tokens per query, and a context of up to 1,048,576 tokens. **[source: NVIDIA model card]**
+GLM-5.4 as the worked example. **[source: press coverage and the GLM-5.3 NVIDIA model card]**
+
+- About 750B parameters, on the same base as GLM-5.3 (753B in total, about 40B active per token, 78 layers, 256 routed experts per mixture-of-experts layer with top-8 routing, sparse attention selecting 2,048 tokens per query, context up to 1,048,576 tokens).
+- A "Loop Transformer": 28 of the layers are run twice per token. One outside analysis counts 106 layer steps per token.
+- Multimodal (image, video and file input).
+- Weights were not yet public as of 9 December 2026. GLM-5.3's are.
+
+Looping suits hardwired silicon. The same ROM is read twice, so the model gets deeper for no extra area. It costs time and energy per token, and it means the datapath has a loop in it, which is a job for the control abstraction in [architecture.md](architecture.md). **[ours]**
 
 Derived figures **[derived]**, all rough:
 
@@ -100,15 +142,18 @@ Derived figures **[derived]**, all rough:
 |---|---|---|
 | Weight area at HC1 density (6 nm) | ≈ 77,000 mm², about 94 reticle-sized dies, about 1.5 wafers | 753B ÷ 9.8M per mm²; about 63 such dies per 300 mm wafer |
 | Same for 1000B | ≈ 102,000 mm², about 125 dies, about 2 wafers | as above |
-| Energy per token, weights only | ≈ 60 mJ | 40B active × 1.5 pJ |
-| Power at 100 tokens/s | ≈ 6 W | as above |
+| Board area of a full-length, full-height PCIe card | ≈ 34,700 mm² | 312 × 111 mm |
+| Weight area ÷ card area, at HC1 density | ≈ 2.2 | the two rows above |
+| Energy per token, weights only | ≈ 60 mJ without the loop, ≈ 80 mJ with it | 40B active × 1.5 pJ; × 106/78 for the loop |
+| Power at 100 tokens/s | ≈ 6–8 W | as above |
 | KV cache at the full 1M context | ≥ 33,000 mm² of SRAM at 7 nm | Ankhdjet's 50.3 mm² for 4,096 tokens × 30 layers, scaled to 1,048,576 tokens × 78 layers at the same width; the real model is wider |
 
 What this says **[ours]**:
 
-- **Area is the problem; energy is not.** Only about 5% of the weights are active per token. A ROM cell that is not being read costs leakage only.
+- **Area is the problem; energy is not.** Only about 5% of the weights are active per token. A ROM cell that is not being read costs leakage only. A few watts for the weights is nothing for a card.
+- **One card needs roughly 5× or more over HC1's all-in density.** Silicon cannot cover a whole board, so the real gap is larger than the 2.2 above. The gap is not in the cell: HC1 comes to about 0.10 µm² per parameter all-in, while Ankhdjet's 7 nm cell estimate is 0.027 µm² and about 0.008 µm² if compacted to the bare transistor pitch. Most of the area is everything around the cells. That is where to look, and it is what the first item in the next section is about.
 - **Per-weight arithmetic is ruled out** at this scale by one to two orders of magnitude of area. The design has to sit at the ROM end of the dial.
-- **The KV cache can be as large as the weights.** At a million tokens it does not fit as on-die SRAM. Sparse attention helps: only 2,048 tokens are read per query, so most of the cache can live in slower, denser memory.
+- **The KV cache can be as large as the weights.** At a million tokens it does not fit as on-die SRAM. Sparse attention helps: only 2,048 tokens are read per query, so most of the cache can live in slower, denser memory. For a datacenter chip, multiply by the number of sessions.
 
 ## Not limited to what is possible today
 
@@ -123,10 +168,11 @@ What this says **[ours]**:
 
 ## Sources
 
-- Ankhdjet: [arXiv 2608.26206](https://arxiv.org/abs/2608.26206); repository [mpai17/ankhdjet](https://github.com/mpai17/ankhdjet) (`README.md`, `docs/results.md`, `docs/array_architecture.md`, `docs/macro_contract.md`, `ankhdjet/frontend/ir.py`, `pdk/precisions.yaml`)
+- Ankhdjet: [arXiv 2608.26206](https://arxiv.org/abs/2608.26206); repository [mpai17/ankhdjet](https://github.com/mpai17/ankhdjet) (`README.md`, `docs/results.md`, `docs/array_architecture.md`, `docs/macro_contract.md`, `docs/lvs_root_cause.md`, `ankhdjet/frontend/ir.py`, `pdk/precisions.yaml`)
 - Taalas: [The Next Platform, 2026-02-19](https://www.nextplatform.com/2026/02/19/taalas-etches-ai-models-onto-transistors-to-rocket-boost-inference/4092140); [The Register on the AMD acquisition](https://www.theregister.com/a/5284344); [patent WO2025217724A1](https://patents.google.com/patent/WO2025217724A1/en) (read only through Ankhdjet's summary of it)
 - BitROM: [arXiv 2509.08542](https://arxiv.org/abs/2509.08542) (abstract only)
 - 3D NAND computing for LLMs: [arXiv 2511.12860](https://arxiv.org/abs/2511.12860), [arXiv 2512.03608](https://arxiv.org/abs/2512.03608) (abstracts only)
 - GLM-5.3: [NVIDIA model card](https://build.nvidia.com/z-ai/glm-5-3/modelcard)
+- GLM-5.4: [VKTR](https://www.vktr.com/ai-platforms/zais-glm54-runs-its-layers-twice-to-rival-2t-3t-parameter-models/); [AI Tools Review, 2026-12-09](https://aitoolsreview.co.uk/insights/glm-5-4) for the layer-step count and weight availability
 
 Not done: the Ankhdjet paper was read through a summarizing tool, not page by page, and its estimator was not run. The Taalas patent, BitROM and the 3D NAND papers were not read in full.
