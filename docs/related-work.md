@@ -1,0 +1,132 @@
+# Related work and what it means for ouroboros
+
+Written 2026-12-13. This is a reading of public sources, not a survey. Each claim is marked by where it comes from: **[source]** for something a cited source states, **[derived]** for arithmetic on sourced numbers, and **[ours]** for inference or opinion. The last section is deliberately speculative.
+
+## One axis: how many weights share one arithmetic unit
+
+For a layer `y = Wx` where each output has fan-in `N`, every design below is the same idea with one parameter `k`, the number of weights that take turns on one arithmetic unit. **[ours]**
+
+| Design | k | Hardware per weight | Time per layer |
+|---|---|---|---|
+| Per-weight arithmetic (fully spatial shift-and-add) | 1 | Its own adders, a few hundred transistors | One settling time |
+| ROM fabric (Ankhdjet as built) | 64 | One transistor, plus a share of the readout | k reads per activation bit |
+| Per-neuron arithmetic | N | One transistor, plus a small share | N reads per activation bit |
+
+- Speed goes as `1/k`.
+- Area per weight falls toward one transistor as `k` grows, until the readout and wiring dominate.
+- Energy per token is roughly flat in `k`, because every active weight is used once per token either way. Energy is about (active weights) × (energy per use).
+
+This is the spatial ↔ temporal dial in [architecture.md](architecture.md), with numbers attached. The `scale5` toy in [experiments/ir-roundtrip](../experiments/ir-roundtrip/README.md) is the `k = 1` end.
+
+## Taalas
+
+Commercial, closed. Acquired by AMD (definitive agreement announced August 2026). **[source: Ankhdjet paper; The Register]**
+
+- **HC1:** Llama 3.1 8B hardwired on TSMC N6, 815 mm², about 53 billion transistors, about 17,000 tokens/s per user, about 200 W per card. **[source: press coverage]**
+- **Structure:** a "mask ROM recall fabric" for weights, paired with SRAM for the KV cache and LoRA adapters. **[source: The Next Platform]**
+- **Customization:** a base chip is built once, and a new model changes two metal layers. **[source: The Next Platform]**
+- **Number format:** HC1 uses a custom 3-bit base type with a mix of 3-bit and 6-bit parameters. HC2 is said to move to standard 4-bit floating point, with a frontier-scale model spread over several cards. **[source: press coverage]**
+- **Patent:** WO2025217724A1, "Mask-programmable ROM using shared connections": a one-transistor cell whose drain is connected by a via to one of several shared bitlines. The filing stops at the sense-amplifier output. **[source: Ankhdjet design records]**
+
+The public descriptions do not agree on where the multiply happens. Taalas's CEO says one transistor stores four bits and does the multiply. Ankhdjet's reading of the patent is that a digital bit is restored at the sense amplifier and the multiply happens in logic. We do not know which is right. **[ours]**
+
+Derived figures **[derived]**:
+
+- Density: 8B / 815 mm² ≈ 9.8 million parameters per mm², or about 7 transistors per parameter all-in.
+- Energy: 200 W / 17,000 tokens/s ≈ 12 mJ per token ≈ 1.5 pJ per weight per token. This is an upper bound on the fabric, since it is whole-card power.
+
+## Ankhdjet
+
+Open source (Apache-2.0), one author. Paper: [arXiv 2608.26206](https://arxiv.org/abs/2608.26206). Code: [mpai17/ankhdjet](https://github.com/mpai17/ankhdjet), read at the commit of 2026-11-05. All bullets in this section are **[source]** unless marked.
+
+**What it is.** A compiler from a HuggingFace **ternary** checkpoint (BitNet b1.58 class) to mask programs for a fixed compute-in-ROM macro, plus SystemVerilog that instantiates a hand-written, pre-verified RTL library.
+
+**The cell and the read.**
+
+- One NMOS transistor per weight. The drain is connected by a via to the BL+ line (+1), the BL− line (−1), or nothing (0). On SKY130 the cell is 1.70 × 1.30 µm, 2.21 µm² per weight.
+- One row is switched on per read. Every column responds in parallel. Accumulation is add, subtract or skip in ordinary synthesized logic. There are no multipliers.
+- Activations are fed bit-serially: K reads per row for K-bit activations.
+- The readout of record is fully digital: the bitline swings rail to rail and is sampled by a standard-cell flip-flop. An analog comparator readout exists as a variant, and its comparators take 81% of read energy in simulation.
+- Layers are chained without an SRAM stage between them. Attention, norms and sampling are outside the ROM arrays. The KV cache is on-die SRAM.
+
+**What exists.**
+
+- Two 64 × 32 chips signed off on SKY130 with open tools, and two Tiny Tapeout vehicles submitted to the ttsky26c shuttle. No silicon is back yet; it is expected in 2027.
+- All of BitNet b1.58 2B4T emitted as 128,400 macros (2.08B weights) and audited bit-for-bit against the checkpoint.
+- A token-parity test: three independent implementations of the model, including one that computes in the fabric's own order, agree token for token.
+- Estimators for area and throughput on SKY130, GF180 and ASAP7. The ASAP7 estimate puts the whole 2B model at 178–198 mm² and 0.36–2.5 million tokens/s. These are model estimates, not measurements, and exclude the output head.
+- Read energy on SKY130 from circuit simulation: about 1.2 pJ per weight at the typical corner for the analog variant, with the digital readout about 4–5× lower. Nothing is measured.
+
+**What it does not do.**
+
+- Any weight format other than ternary. Multi-bit formats are explicitly out of scope for v1, though the estimator models them. Non-ternary tensors are refused, never quantized.
+- A general IR. The model IR is a list of layers of five fixed kinds. There are no optimization passes and no search over mappings beyond the rows-per-bitline parameter.
+- A measured comparison against a conventional SRAM-plus-multiplier design. We did not find one in the repository. **[ours]**
+- Anything beyond one die.
+
+## What ouroboros should take from Ankhdjet
+
+**[ours]** throughout.
+
+1. **The macro contract answers our ROM probe.** Ankhdjet draws the line between compiler and process at a hard macro with a fixed interface: wordlines in, bitline pairs out, a precharge control, and six views (GDS, LEF, Liberty, blackbox Verilog, LVS netlist, simulation image). The ROM is not expressed as memory in the IR. It is a blackbox module plus a side file. In our stack that is `hw.module.extern` and `hw.instance`, both of which xDSL already has. This removes the "xDSL has no memory ops" gap noted in [ADR 0001](adr/0001-ir-framework.md) for ROMs.
+2. **Target their contract as a backend before inventing a cell.** A signed-off, Apache-2.0, one-transistor ROM on SKY130 exists. Emitting `.wmat` mask programs (a text grid of `+`, `-`, `0`) from our IR is a small job and gives us a dense backend years before we could build one.
+3. **Add a hardware-order model to the verification chain.** Their chain is PyTorch → NumPy → a model that computes in the fabric's order → RTL. The third stage localizes bugs: a mismatch is either in the maths or in the schedule, never both.
+4. **Refuse rather than quantize silently.** Their measurement: re-deriving ternary values from the float master weights reproduces 98.47% of the released ones. A near twin of a model is a different model.
+5. **Label estimates as estimates.** Bracketed low/mid/high values, and "calibrated estimate, not silicon" next to every such number.
+6. **Their findings are free lessons.** Digital full-swing readout beat analog comparators. Chip area is dominated by the readout, not the cells. At 7 nm, shallow bitlines buy 3.7× the throughput for 11% more area. Their DRC and LVS failure catalogues document mistakes we would otherwise repeat.
+
+## Where ouroboros is different
+
+**[ours]** throughout.
+
+- **Weights that are not ternary.** The models people want to hardwire are mostly released in 4-bit to 16-bit formats, not ternary. Multi-bit cells and the datapath around them are open ground.
+- **Arbitrary architectures.** A real IR with passes, so mixture-of-experts, sparse attention and whatever comes next are compiler work, not a rewrite.
+- **The mapping search.** Choosing `k` per layer against area, speed and energy, instead of fixing it.
+- **Many dies.** Partitioning a model across chips. Nobody has published this in the open.
+- **A measured baseline.** Hardwired against conventional, same process, same flow.
+
+Two consequences for the roadmap:
+
+- **Phase I.5 first silicon overlaps with what Ankhdjet has already submitted** (a small ROM array with shared accumulation on Tiny Tapeout). Repeating it adds little. A first chip should carry something they have not built: a multi-bit cell, or hardwired and baseline side by side.
+- **"First open compiler for hardwired weights" is taken.** The accurate framing is the layer above: the general compiler, with dense ROM as one backend.
+
+## The 500–1000B target
+
+GLM-5.3 as the worked example: 753B parameters in total, about 40B active per token, 78 layers of which 75 are mixture-of-experts with 256 routed experts and top-8 routing, sparse attention that selects 2,048 tokens per query, and a context of up to 1,048,576 tokens. **[source: NVIDIA model card]**
+
+Derived figures **[derived]**, all rough:
+
+| Quantity | Value | Basis |
+|---|---|---|
+| Weight area at HC1 density (6 nm) | ≈ 77,000 mm², about 94 reticle-sized dies, about 1.5 wafers | 753B ÷ 9.8M per mm²; about 63 such dies per 300 mm wafer |
+| Same for 1000B | ≈ 102,000 mm², about 125 dies, about 2 wafers | as above |
+| Energy per token, weights only | ≈ 60 mJ | 40B active × 1.5 pJ |
+| Power at 100 tokens/s | ≈ 6 W | as above |
+| KV cache at the full 1M context | ≥ 33,000 mm² of SRAM at 7 nm | Ankhdjet's 50.3 mm² for 4,096 tokens × 30 layers, scaled to 1,048,576 tokens × 78 layers at the same width; the real model is wider |
+
+What this says **[ours]**:
+
+- **Area is the problem; energy is not.** Only about 5% of the weights are active per token. A ROM cell that is not being read costs leakage only.
+- **Per-weight arithmetic is ruled out** at this scale by one to two orders of magnitude of area. The design has to sit at the ROM end of the dial.
+- **The KV cache can be as large as the weights.** At a million tokens it does not fit as on-die SRAM. Sparse attention helps: only 2,048 tokens are read per query, so most of the cache can live in slower, denser memory.
+
+## Not limited to what is possible today
+
+**[ours]**, speculative. Each of these is a direction, not a plan.
+
+- **Mixture-of-experts routing is address decoding.** With 8 of 256 experts active, the experts of one layer can share a readout: stack them along the bitlines and let the router pick which rows are switched on. The expensive part of a ROM fabric is the readout, and this shares one readout among many experts. If it works, area per expert approaches the bare cell.
+- **ROM is the one thing that stacks well in 3D.** Stacking logic is limited by heat. Idle ROM produces almost none, and a mixture-of-experts model keeps about 95% of it idle. Flash memory already stacks hundreds of layers of cells above a logic layer, and there is published work on computing matrix products inside 3D NAND for LLMs ([arXiv 2511.12860](https://arxiv.org/abs/2511.12860), [KVNAND, arXiv 2512.03608](https://arxiv.org/abs/2512.03608)). A mask-programmed 3D array would make 753B parameters a package, not a wafer.
+- **More bits per transistor.** Connecting a drain to one of `n` lines stores log₂(n) bits in one transistor, which is the mechanism in the Taalas patent. BitROM stores two ternary weights per transistor at 65 nm ([arXiv 2509.08542](https://arxiv.org/abs/2509.08542)). Ankhdjet found that scheme uneconomic on SKY130 but not at smaller nodes. The compiler should treat cell encoding as a parameter.
+- **Wafer-scale with tolerated defects.** One model per wafer only works if a wafer with defects is still a good model. Neural networks tolerate some wrong weights. How many, and where, is exactly the fault-injection question in the reliability research track of the [roadmap](../ROADMAP.md). That track decides whether wafer-scale is viable, which makes it more central than it looked.
+- **Shape the model to the hardware.** Ankhdjet only works because BitNet models were trained ternary. A model fine-tuned to tolerate a given cell, a given accumulator width and a given defect rate is a compiler input we could ask for.
+- **Let the wire do the adding.** Currents on a shared line sum by themselves, which would remove the accumulators. Ankhdjet's data argues against it today: the analog readout cost more energy and area than the digital one. It is worth revisiting only if the sensing problem changes.
+
+## Sources
+
+- Ankhdjet: [arXiv 2608.26206](https://arxiv.org/abs/2608.26206); repository [mpai17/ankhdjet](https://github.com/mpai17/ankhdjet) (`README.md`, `docs/results.md`, `docs/array_architecture.md`, `docs/macro_contract.md`, `ankhdjet/frontend/ir.py`, `pdk/precisions.yaml`)
+- Taalas: [The Next Platform, 2026-02-19](https://www.nextplatform.com/2026/02/19/taalas-etches-ai-models-onto-transistors-to-rocket-boost-inference/4092140); [The Register on the AMD acquisition](https://www.theregister.com/a/5284344); [patent WO2025217724A1](https://patents.google.com/patent/WO2025217724A1/en) (read only through Ankhdjet's summary of it)
+- BitROM: [arXiv 2509.08542](https://arxiv.org/abs/2509.08542) (abstract only)
+- 3D NAND computing for LLMs: [arXiv 2511.12860](https://arxiv.org/abs/2511.12860), [arXiv 2512.03608](https://arxiv.org/abs/2512.03608) (abstracts only)
+- GLM-5.3: [NVIDIA model card](https://build.nvidia.com/z-ai/glm-5-3/modelcard)
+
+Not done: the Ankhdjet paper was read through a summarizing tool, not page by page, and its estimator was not run. The Taalas patent, BitROM and the 3D NAND papers were not read in full.
