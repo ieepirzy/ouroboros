@@ -4,6 +4,19 @@ ouroboros grows from the smallest thing that proves the idea toward frontier-sca
 
 Requirement IDs refer to [docs/requirements.md](docs/requirements.md).
 
+## Scale ladder
+
+The sizes we climb through, all as logic:
+
+| Step | Weights | What is done at this size |
+|---|---|---|
+| 1 | About 1,200 (8×8 digit classifier) | Full flow: bit-exact, placed and routed, timed. Phase I |
+| 2 | About 100,000 (MNIST MLP) | Synthesis, and layout if the tools cope. Phase I |
+| 3 | Hundreds of millions (a small language model) | Whole model emitted and audited against the checkpoint; representative blocks placed and routed; the rest extrapolated. Phase II |
+| 4 | A billion and beyond | Later |
+
+Pre-layout gate counts put bit-serial logic at about 30 transistors per ternary weight and about 90 per 4-bit weight. At the transistor count of a current reticle-sized die (53 billion), a 100M-weight ternary model is a small fraction of one die and a billion ternary weights is about half of one. These are weights only and assume logic reaches that density, which is unproven.
+
 ---
 
 ## Phase 0: Foundations
@@ -65,9 +78,9 @@ Area estimates are rough (a sky130 tile is on the order of a thousand gates). Fi
 
 ## Phase II: Small transformers
 
-Autoregressive generation with a small LLM (on the order of millions to tens of millions of parameters).
+Autoregressive generation with a small language model, starting at millions of parameters and reaching hundreds of millions (step 3 of the scale ladder), as logic.
 
-- [ ] Mask ROM weight storage as a second way to build a layer (`OPT-04`, `OPT-05`), with a ROM-versus-logic comparison per layer. A transformer of any size will not fit as logic alone
+- [ ] Mask ROM weight storage as a second way to build a layer (`OPT-04`, `OPT-05`), with a ROM-versus-logic comparison per layer. Needed once a model outgrows what logic alone can hold
 - [ ] Op library: RMSNorm / LayerNorm, RoPE, softmax, SwiGLU, multi-head and grouped-query attention
 - [ ] Programmable glue unit for weight-free ops (norms, activations, attention scores)
 - [ ] State abstraction and a generator for state memories: dynamic KV cache (`CMP-04`)
