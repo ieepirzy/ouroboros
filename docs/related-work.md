@@ -155,11 +155,31 @@ What this says **[ours]**:
 - **Per-weight arithmetic is ruled out** at this scale by one to two orders of magnitude of area. The design has to sit at the ROM end of the dial.
 - **The KV cache can be as large as the weights.** At a million tokens it does not fit as on-die SRAM. Sparse attention helps: only 2,048 tokens are read per query, so most of the cache can live in slower, denser memory. For a datacenter chip, multiply by the number of sessions.
 
+### At 10,000 tokens per second per user
+
+The stated speed target. It changes which constraint binds. **[derived]** for the numbers, **[ours]** for the reading.
+
+| Quantity | Value | Basis |
+|---|---|---|
+| Time per layer step | ≈ 0.94 µs (HC1: ≈ 1.8 µs) | 100 µs per token ÷ 106 steps; HC1 is 59 µs ÷ 32 layers |
+| Rows per accumulator that this allows | ≈ 60 at 8-bit activations, ≈ 120 at 4-bit | about three matrix products in sequence per step, one row read per 0.667 ns (the clock in Ankhdjet's 7 nm model) |
+| Power for the weights at HC1's energy per use | ≈ 800 W | 54B weight uses per token × 10,000 × 1.5 pJ |
+| Energy per use that fits a 375 W card | ≈ 0.7 pJ, about 2× better than HC1's whole-card figure | 375 W ÷ (54B × 10,000) |
+| Average power per die, 32 dies | ≈ 25 W | 800 W ÷ 32 |
+
+- **Power joins area as a binding constraint.** At 100 tokens/s the ROM is cold. At 10,000 it is not: every figure that relied on cold ROM (no heatsink on the back, deep stacking) has to be rechecked at about 25 W per die.
+- **The speed forces shallow sharing.** About 60–120 rows per accumulator is close to what Ankhdjet built (64). That is the readout-heavy end of the dial, which makes sharing readout between idle experts more valuable, and means it has to be done with short local bitlines switched onto a shared readout, not one long bitline.
+- **The speed itself is not outlandish.** It asks for about twice HC1's per-layer rate. Taalas has published a simulated multi-chip 671B configuration at about 12,000 tokens/s per user. **[source: press coverage of Taalas's launch]**
+- **Power scales with speed, so one card can be both.** The same silicon run at 100 tokens/s draws about 1% of the power. Speed is a setting as well as a design choice.
+
 ## Not limited to what is possible today
 
 **[ours]**, speculative. Each of these is a direction, not a plan.
 
 - **Mixture-of-experts routing is address decoding.** With 8 of 256 experts active, the experts of one layer can share a readout: stack them along the bitlines and let the router pick which rows are switched on. The expensive part of a ROM fabric is the readout, and this shares one readout among many experts. If it works, area per expert approaches the bare cell.
+- **Profile-guided expert placement.** Which experts fire together is a property of the model and its workload, and it is very likely correlated. If so, it can be measured by running the model in software and recording the routing decisions, the way a software compiler uses profile data. The compiler can then choose where each expert goes. Three goals pull in different directions: experts that fire together must not share a readout (assigning experts to readouts so that co-active ones never collide is graph colouring on the co-activation graph); experts that fire together should be spread out so their heat is; and experts that feed the same consumer should be close to it. Rare collisions can be paid for in time, by reading twice, instead of in area. This needs data before it is more than a hypothesis: nobody has shown how correlated routing is in a model of this size.
+- **Both sides of the board.** Mounting ROM dies on the back doubles the silicon on a card, from about 13,000 to about 26,000 mm² in the 16-die sketch, which cuts the density each die needs from about 6× HC1 to about 3×. A standard card leaves only about 2.7 mm behind the board, against about 35 mm in front, so the back side takes thin packages with no heatsink. That is free at low speed and a real cooling problem at 10,000 tokens/s. Back-to-back mounting of large packages also constrains their pin layouts, as it does for memory modules.
+- **Stacking on the front only.** The front has the height for a heatsink, so stacked dies belong there, with single thin dies on the back. How many can be stacked is set by watts per die.
 - **ROM is the one thing that stacks well in 3D.** Stacking logic is limited by heat. Idle ROM produces almost none, and a mixture-of-experts model keeps about 95% of it idle. Flash memory already stacks hundreds of layers of cells above a logic layer, and there is published work on computing matrix products inside 3D NAND for LLMs ([arXiv 2511.12860](https://arxiv.org/abs/2511.12860), [KVNAND, arXiv 2512.03608](https://arxiv.org/abs/2512.03608)). A mask-programmed 3D array would make 753B parameters a package, not a wafer.
 - **More bits per transistor.** Connecting a drain to one of `n` lines stores log₂(n) bits in one transistor, which is the mechanism in the Taalas patent. BitROM stores two ternary weights per transistor at 65 nm ([arXiv 2509.08542](https://arxiv.org/abs/2509.08542)). Ankhdjet found that scheme uneconomic on SKY130 but not at smaller nodes. The compiler should treat cell encoding as a parameter.
 - **Wafer-scale with tolerated defects.** One model per wafer only works if a wafer with defects is still a good model. Neural networks tolerate some wrong weights. How many, and where, is exactly the fault-injection question in the reliability research track of the [roadmap](../ROADMAP.md). That track decides whether wafer-scale is viable, which makes it more central than it looked.
@@ -172,6 +192,7 @@ What this says **[ours]**:
 - Taalas: [The Next Platform, 2026-02-19](https://www.nextplatform.com/2026/02/19/taalas-etches-ai-models-onto-transistors-to-rocket-boost-inference/4092140); [The Register on the AMD acquisition](https://www.theregister.com/a/5284344); [patent WO2025217724A1](https://patents.google.com/patent/WO2025217724A1/en) (read only through Ankhdjet's summary of it)
 - BitROM: [arXiv 2509.08542](https://arxiv.org/abs/2509.08542) (abstract only)
 - 3D NAND computing for LLMs: [arXiv 2511.12860](https://arxiv.org/abs/2511.12860), [arXiv 2512.03608](https://arxiv.org/abs/2512.03608) (abstracts only)
+- PCIe card clearances: [Intel NUC 12 add-in card limits](https://edc.intel.com/content/www/us/en/publications/specification-nuc12dcm-nuc12edb/add-in-card-limitations/) (34.8 mm front, 2.7 mm rear, 375 W for a dual-slot card in that system)
 - GLM-5.3: [NVIDIA model card](https://build.nvidia.com/z-ai/glm-5-3/modelcard)
 - GLM-5.4: [VKTR](https://www.vktr.com/ai-platforms/zais-glm54-runs-its-layers-twice-to-rival-2t-3t-parameter-models/); [AI Tools Review, 2026-12-09](https://aitoolsreview.co.uk/insights/glm-5-4) for the layer-step count and weight availability
 
