@@ -34,6 +34,17 @@ So full-precision weights cost about 2.8× the logic of 4-bit weights here. Acti
 
 For comparison, Taalas HC1 comes to about 7 transistors per parameter all-in (53 billion transistors, 8 billion parameters).
 
+### Bit-serial: one activation bit at a time
+
+The same generator with 1-bit activations gives the logic for one bit slice. A bit-serial design runs this once per activation bit and adds the slices in one shared accumulator per neuron, so this is its cost per weight apart from that accumulator.
+
+| Weights | Layer | Transistors per weight |
+|---|---|---|
+| Ternary, 40% zeros | 256 → 16 | 29.5 |
+| 4-bit signed | 256 → 16 | 92.5 |
+
+This replaces the earlier unbuilt estimate of 55: ternary is cheaper than that, 4-bit is dearer. The ternary figure is close to one full adder per weight, which is the floor for adding in parallel with ordinary digital gates: every input to a sum costs one adder cell.
+
 ## How large a model fits entirely in logic
 
 [capacity.py](capacity.py) divides a transistor budget by the per-weight figures above. A die is 53 billion transistors, which is what Taalas HC1 achieved on 6 nm; `--density 3` models a process three times denser.
@@ -61,4 +72,5 @@ These count weights only. A language model also needs a KV cache, attention scor
 - Random weights, not a trained model.
 - Combinational only, no pipeline registers.
 - The 4-bit, 256-input case did not finish synthesis in the time allowed.
-- No bit-serial variant was built. An estimate of one full adder and one flip-flop per weight puts it near 50–60 transistors, unmeasured.
+- The bit-serial figures cover one bit slice of combinational logic. The per-neuron accumulator, its registers and the control are not included.
+- The capacity table below still uses the earlier estimate of 55 transistors per weight for bit-serial. With the measured figures, scale that column by 55/29.5 for ternary and 55/92.5 for 4-bit.
