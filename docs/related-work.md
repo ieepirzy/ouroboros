@@ -186,6 +186,23 @@ The stated speed target. It changes which constraint binds. **[derived]** for th
 - **Shape the model to the hardware.** Ankhdjet only works because BitNet models were trained ternary. A model fine-tuned to tolerate a given cell, a given accumulator width and a given defect rate is a compiler input we could ask for.
 - **Let the wire do the adding.** Currents on a shared line sum by themselves, which would remove the accumulators. Ankhdjet's data argues against it today: the analog readout cost more energy and area than the digital one. It is worth revisiting only if the sensing problem changes.
 
+## Why dense layers end up as arrays
+
+**[ours]**, reasoning and rough arithmetic, nothing built.
+
+**What knowing the weights buys.** It removes the multiply, which becomes wiring. It does not remove the add, because the activations are not known until run time. A sum over N unknown inputs has to combine N things.
+
+**What sharing can buy.** Adders can be shared between neurons instead of spent one per weight. For an arbitrary fixed N × N matrix the best possible is roughly N² / log N additions, by a counting argument: there are too many possible matrices for smaller circuits to cover them all. That is a factor of about 10–20 at layer widths of a few thousand. Two known constructions approach it:
+
+- **Shared partial sums.** Precompute every sum of each small group of inputs once; each neuron selects one per group. The weights become the choice of connection.
+- **Distributed arithmetic.** The dual: precompute every sum of each small group of *weights* and store it in a table; the input bits are the address. The weights become table contents.
+
+**How wiring limits it.** Every extra input in a group doubles the number of precomputed sums, and every one of those lines has to reach every neuron that might select it. Rough numbers for a 4,096 × 4,096 layer with groups of 10 and one activation bit at a time: about 1.7 million shared wires, each crossing all 4,096 neurons. At a 60 nm wire pitch over six metal layers that is a block about 17 mm wide, and the wires take roughly three times the area of the transistors they serve. Smaller groups need far fewer wires but save almost nothing. The cost moves from transistors to metal; it does not disappear.
+
+**The geometric floor.** A dense layer connects every input to every neuron, so it has N × M crossing points whatever is built. The smallest thing that has them is a grid of wires with one device at each crossing: 4,096² crossings at a 50 nm pitch is about 0.04 mm², or 0.0025 µm² per weight. An adder cell cannot fit in one crossing. So anything near that floor has one small device per crossing and does the summing along the wire, either one row at a time (a ROM fabric) or physically. Three quantities add by themselves along a wire or a path: current, charge and time delay.
+
+**Scale, for orientation.** At that pitch, 750B weights is about 1,900 mm² in a single plane, and 100T weights is about 250,000 mm², or about 1,250 mm² of footprint if 200 planes can be stacked the way flash memory stacks cells. HC1's 0.10 µm² per parameter is about 40 times above this floor.
+
 ## Sources
 
 - Ankhdjet: [arXiv 2608.26206](https://arxiv.org/abs/2608.26206); repository [mpai17/ankhdjet](https://github.com/mpai17/ankhdjet) (`README.md`, `docs/results.md`, `docs/array_architecture.md`, `docs/macro_contract.md`, `docs/lvs_root_cause.md`, `ankhdjet/frontend/ir.py`, `pdk/precisions.yaml`)
