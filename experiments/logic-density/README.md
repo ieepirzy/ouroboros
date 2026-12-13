@@ -34,6 +34,20 @@ So full-precision weights cost about 2.8× the logic of 4-bit weights here. Acti
 
 For comparison, Taalas HC1 comes to about 7 transistors per parameter all-in (53 billion transistors, 8 billion parameters).
 
+## How large a model fits entirely in logic
+
+[capacity.py](capacity.py) divides a transistor budget by the per-weight figures above. A die is 53 billion transistors, which is what Taalas HC1 achieved on 6 nm; `--density 3` models a process three times denser.
+
+| Silicon | Bit-serial (estimate, 55) | Parallel ternary | Parallel 4-bit | Parallel bf16-style |
+|---|---|---|---|---|
+| 1 die | 0.96B | 230M | 102M | 35M |
+| 1 package, 9 dies side by side | 8.7B | 2.1B | 0.92B | 0.31B |
+| Card, one side (16 dies) | 15B | 3.7B | 1.6B | 0.55B |
+| Card, both sides (32 dies) | 31B | 7.4B | 3.3B | 1.1B |
+| One wafer-scale part (56 die-equivalents) | 54B | 13B | 5.7B | 1.9B |
+
+These count weights only. A language model also needs a KV cache, attention scoring and control, and logic this dense in wiring may not reach the transistor density a memory-like design does. Treat the figures as upper bounds.
+
 ## Reading
 
 - Fully parallel logic costs roughly 30–75× the transistors per weight of a ROM fabric.
