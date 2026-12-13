@@ -7,7 +7,7 @@ ouroboros builds on the free and open-source EDA ecosystem. This page lists the 
 | Tool | Use |
 |---|---|
 | [Yosys](https://github.com/YosysHQ/yosys) (with ABC) | Logic synthesis, area estimates |
-| [yosys-slang](https://github.com/povik/yosys-slang) / [sv2v](https://github.com/zachjs/sv2v) | SystemVerilog frontend support. Yosys's native SystemVerilog coverage is limited |
+| [yosys-slang](https://github.com/povik/yosys-slang) / [sv2v](https://github.com/zachjs/sv2v) | SystemVerilog frontend support. Yosys's native SystemVerilog coverage is limited, though it read CIRCT's output unaided in the [round-trip experiment](../experiments/ir-roundtrip/README.md) |
 
 ## Simulation and testbenches
 
@@ -51,7 +51,7 @@ ouroboros builds on the free and open-source EDA ecosystem. This page lists the 
 
 | Tool | Use |
 |---|---|
-| [xDSL](https://github.com/xdslproject/xdsl) | Python-native, MLIR-compatible framework for ouroboros's own dialects (pending the Phase 0 decision) |
+| [xDSL](https://github.com/xdslproject/xdsl) | Python-native, MLIR-compatible framework for ouroboros's own dialects (proposed in [ADR 0001](adr/0001-ir-framework.md)) |
 | [CIRCT](https://github.com/llvm/circt) | Hardware dialects (`hw`, `comb`, `seq`, `sv`) and SystemVerilog export |
 | [onnx](https://github.com/onnx/onnx) | Graph frontend |
 
