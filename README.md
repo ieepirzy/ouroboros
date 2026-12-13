@@ -58,7 +58,9 @@ Correctness comes first. Every stage is checked bit-exact against an executable 
 
 | Document | Contents |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | IR layers, the op / state / control abstractions, mapping strategy, backends |
+| [docs/architecture.md](docs/architecture.md) | A one-page map of the stack, IR layers, the op / state / control abstractions, mapping strategy, backends |
+| [docs/primer.md](docs/primer.md) | Background: what IRs, MLIR, CIRCT, xDSL and SystemVerilog are |
+| [docs/adr/](docs/adr/) | Decision records |
 | [docs/requirements.md](docs/requirements.md) | Numbered requirements (`CMP`, `OPT`, `NUM`, `VER`, …) and the phase each one belongs to |
 | [docs/verification.md](docs/verification.md) | Golden model, bit-exact checking, equivalence, fault injection, measurement |
 | [docs/toolchain.md](docs/toolchain.md) | The free and open-source EDA tools ouroboros builds on |

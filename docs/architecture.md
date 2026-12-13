@@ -17,6 +17,63 @@ ouroboros splits a model into what's **static** and what's **dynamic**:
 
 The static part is compiled into the hardware itself. The dynamic part gets the smallest flexible machinery that can handle it.
 
+## Map: what runs where
+
+The whole stack on one page. A solid green border means the step has been run end to end, so far only on the toy design in [experiments/ir-roundtrip](../experiments/ir-roundtrip/README.md). A dashed border means planned. Update this diagram whenever a box changes state.
+
+```mermaid
+flowchart TB
+    subgraph PY["Python: ouroboros, built on xDSL"]
+        direction TB
+        FE["Frontend<br/><sub>ONNX, SafeTensors</sub>"]:::todo
+        MIR["Model IR<br/><sub>graph, constant tensors, shapes</sub>"]:::todo
+        OPT["Graph passes<br/><sub>quantize, fold, drop zero weights</sub>"]:::todo
+        HIR["Hardware IR<br/><sub>tiles, ROM blocks, shift-add networks, schedule</sub>"]:::todo
+        DSE["Design-space search<br/><sub>spatial or time-multiplexed, per layer</sub>"]:::todo
+        CORE["CIRCT core dialects in xDSL<br/><sub>hw, comb, seq</sub>"]:::done
+        FE --> MIR --> OPT --> HIR --> CORE
+        DSE -.-> HIR
+    end
+
+    subgraph CI["CIRCT: C++ command-line tools"]
+        direction TB
+        LOW["circt-opt lowering<br/><sub>registers become always_ff</sub>"]:::done
+        EXP["ExportVerilog"]:::done
+        LOW --> EXP
+    end
+
+    subgraph BE["Backends"]
+        direction TB
+        SYN["Yosys synthesis"]:::done
+        FPGA["nextpnr<br/><sub>FPGA: iCE40, ECP5</sub>"]:::todo
+        PNR["LibreLane, OpenROAD<br/><sub>place and route</sub>"]:::todo
+        GDS["GDSII and reports"]:::todo
+        SYN --> FPGA
+        SYN --> PNR --> GDS
+    end
+
+    subgraph VER["Verification"]
+        direction TB
+        GOLD["Golden model<br/><sub>Python, defines the numerics</sub>"]:::todo
+        SIM["Simulation, bit-exact compare<br/><sub>Icarus now; Verilator and cocotb planned</sub>"]:::done
+        EQ["Equivalence checks<br/><sub>EQY, SymbiYosys</sub>"]:::todo
+        GOLD --> SIM
+    end
+
+    CORE -- ".mlir text file" --> LOW
+    EXP -- ".sv file" --> SYN
+    EXP -- ".sv file" --> SIM
+    MIR -.-> GOLD
+    SYN -.-> EQ
+
+    classDef done stroke:#2da44e,stroke-width:3px
+    classDef todo stroke-dasharray:5 4
+```
+
+Two file boundaries are worth remembering. Everything above the `.mlir` file is our Python code and is where ouroboros's own optimizations live. Everything below the `.sv` file is existing open-source EDA tooling. CIRCT sits between them and only translates.
+
+New to the tools in this diagram? Read the [primer](primer.md).
+
 ## Pipeline
 
 ```
@@ -108,12 +165,12 @@ Backends are pluggable (`CMP-09`). Planned:
 
 ## IR framework
 
-**Status: open.** Decided in Phase 0.
+**Status: proposed, not yet accepted.** See [ADR 0001](adr/0001-ir-framework.md).
 
 | Option | Pros | Cons |
 |---|---|---|
 | Standalone Python IR, direct SystemVerilog emission | Fastest to start, no dependencies | Not interoperable; reinvents what CIRCT already does |
-| **xDSL dialects + CIRCT command-line backend** (leading option) | Python iteration speed; MLIR-compatible textual IR; CIRCT's `hw`/`comb`/`seq` dialects and ExportVerilog for free; ports to native MLIR later | Depends on xDSL ↔ CIRCT interop holding up; must be confirmed |
+| **xDSL dialects + CIRCT command-line backend** (proposed) | Python iteration speed; MLIR-compatible textual IR; CIRCT's `hw`/`comb`/`seq` dialects and ExportVerilog for free; ports to native MLIR later | Depends on two fast-moving projects staying compatible; xDSL covers only part of CIRCT |
 | Native MLIR / CIRCT in C++ | Most powerful, best performance, largest ecosystem | Heavy build, unstable APIs, steep learning curve, slow edit-compile loop |
 
-The deciding experiment: round-trip a trivial `hw` module from xDSL through `circt-opt` to SystemVerilog.
+The deciding experiment (round-trip a trivial `hw` module from xDSL through `circt-opt` to SystemVerilog) **passed** on 2026-12-13: see [experiments/ir-roundtrip](../experiments/ir-roundtrip/README.md). Two probes remain before the decision is accepted: scale (a Phase I sized design) and ROMs.
