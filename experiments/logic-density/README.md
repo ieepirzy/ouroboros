@@ -21,6 +21,17 @@ Yosys 0.71, mapped to NAND, NOR and NOT only, transistor count from `stat -tech 
 | Ternary, 40% zeros | 64 → 16 | 60% | 226 |
 | Ternary, 40% zeros | 256 → 16 | 60% | 236 |
 
+### Full-precision weights
+
+[gen_float.py](gen_float.py) builds the same kind of layer with weights shaped like 16-bit floats (bf16): a sign, 8 significant bits and a binary exponent. Because the weights are constants, the exponent is a fixed shift, which is wiring. The cost is in the significant bits: each weight becomes 3.4 shifted copies of its input on average, and the sums are wider.
+
+| Weights | Layer | Transistors per weight |
+|---|---|---|
+| bf16-style | 16 → 8 | 1,534 |
+| 4-bit signed | 16 → 8 | 545 |
+
+So full-precision weights cost about 2.8× the logic of 4-bit weights here. Activations were kept at 8 bits in both; full-precision activations would widen every adder further and were not measured.
+
 For comparison, Taalas HC1 comes to about 7 transistors per parameter all-in (53 billion transistors, 8 billion parameters).
 
 ## Reading
