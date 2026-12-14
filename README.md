@@ -59,6 +59,7 @@ Correctness comes first. Every stage is checked bit-exact against an executable 
 | Document | Contents |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | A one-page map of the stack, IR layers, the op / state / control abstractions, mapping strategy, backends |
+| [docs/numerics.md](docs/numerics.md) | What the hardware computes, bit for bit: formats, rounding, saturation, accumulator widths |
 | [docs/primer.md](docs/primer.md) | Background: what IRs, MLIR, CIRCT, xDSL and SystemVerilog are |
 | [docs/adr/](docs/adr/) | Decision records |
 | [docs/related-work.md](docs/related-work.md) | Taalas, Ankhdjet and others: what they did, what to reuse, and the arithmetic for 500–1000B models |

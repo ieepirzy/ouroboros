@@ -28,10 +28,12 @@ Settle the decisions everything else depends on before writing compiler code.
   - [x] Scale probe: Phase I sized designs and a million weights through the same path ([experiments/ir-scale](experiments/ir-scale/README.md))
   - [x] ROM probe: a ROM as a black-box module through the same path ([experiments/ir-rom](experiments/ir-rom/README.md))
   - [x] [ADR 0001](docs/adr/0001-ir-framework.md) accepted 2026-12-14: xDSL dialects with a CIRCT backend
-- [ ] **Numerics specification** (`NUM-01`–`NUM-04`): integer formats, rounding, saturation, accumulator widths.
-- [ ] **Golden model v0**: an executable Python reference implementing the numerics spec for linear layers and ReLU.
+- [x] **Numerics specification** (`NUM-01`–`NUM-03`): integer formats, rounding, saturation, accumulator widths. See [docs/numerics.md](docs/numerics.md). `NUM-04` (nonlinear approximations) is Phase II.
+- [x] **Golden model v0**: an executable Python reference implementing the numerics spec for linear layers and ReLU ([ouroboros/golden/](ouroboros/golden/)), matching PyTorch exactly.
 - [ ] **Reproducible environment** (`CMP-11`): pinned toolchain via Nix or the IIC-OSIC-TOOLS container, and CI that runs the test suite.
 - [ ] **Project hygiene**: Python package layout, linting and type checking, issue and PR templates.
+  - [x] Package layout, linting, unit tests, CI for lint and tests
+  - [ ] Type checking; issue and PR templates
 
 **Exit:** the IR decision is recorded, and the golden model matches PyTorch within the documented quantization semantics.
 
