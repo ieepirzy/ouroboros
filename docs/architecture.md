@@ -165,12 +165,12 @@ Backends are pluggable (`CMP-09`). Planned:
 
 ## IR framework
 
-**Status: proposed, not yet accepted.** See [ADR 0001](adr/0001-ir-framework.md).
+**Status: decided.** xDSL dialects with a CIRCT backend, accepted 2026-12-14. See [ADR 0001](adr/0001-ir-framework.md).
 
 | Option | Pros | Cons |
 |---|---|---|
 | Standalone Python IR, direct SystemVerilog emission | Fastest to start, no dependencies | Not interoperable; reinvents what CIRCT already does |
-| **xDSL dialects + CIRCT command-line backend** (proposed) | Python iteration speed; MLIR-compatible textual IR; CIRCT's `hw`/`comb`/`seq` dialects and ExportVerilog for free; ports to native MLIR later | Depends on two fast-moving projects staying compatible; xDSL covers only part of CIRCT |
+| **xDSL dialects + CIRCT command-line backend** (chosen) | Python iteration speed; MLIR-compatible textual IR; CIRCT's `hw`/`comb`/`seq` dialects and ExportVerilog for free; ports to native MLIR later | Depends on two fast-moving projects staying compatible; xDSL covers only part of CIRCT |
 | Native MLIR / CIRCT in C++ | Most powerful, best performance, largest ecosystem | Heavy build, unstable APIs, steep learning curve, slow edit-compile loop |
 
-The deciding experiment (round-trip a trivial `hw` module from xDSL through `circt-opt` to SystemVerilog) **passed** on 2026-12-13: see [experiments/ir-roundtrip](../experiments/ir-roundtrip/README.md). Two probes remain before the decision is accepted: scale (a Phase I sized design) and ROMs.
+The deciding experiment (round-trip a trivial `hw` module from xDSL through `circt-opt` to SystemVerilog) passed on 2026-12-13: see [experiments/ir-roundtrip](../experiments/ir-roundtrip/README.md). The two follow-up probes passed on 2026-12-14: [scale](../experiments/ir-scale/README.md) and [a ROM as a black box](../experiments/ir-rom/README.md).
