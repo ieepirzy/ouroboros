@@ -23,11 +23,11 @@ Pre-layout gate counts put bit-serial logic at about 30 transistors per ternary 
 
 Settle the decisions everything else depends on before writing compiler code.
 
-- [ ] **IR framework decision.** Round-trip a trivial `hw` module from xDSL (Python) through CIRCT's `circt-opt` to SystemVerilog. If it works cleanly, adopt xDSL dialects with a CIRCT backend. If not, fall back to a standalone Python IR with direct SystemVerilog emission. See [docs/architecture.md](docs/architecture.md#ir-framework).
+- [x] **IR framework decision.** Round-trip a trivial `hw` module from xDSL (Python) through CIRCT's `circt-opt` to SystemVerilog. If it works cleanly, adopt xDSL dialects with a CIRCT backend. If not, fall back to a standalone Python IR with direct SystemVerilog emission. See [docs/architecture.md](docs/architecture.md#ir-framework).
   - [x] Round-trip experiment: passed on a toy design ([experiments/ir-roundtrip](experiments/ir-roundtrip/README.md))
   - [x] Scale probe: Phase I sized designs and a million weights through the same path ([experiments/ir-scale](experiments/ir-scale/README.md))
   - [x] ROM probe: a ROM as a black-box module through the same path ([experiments/ir-rom](experiments/ir-rom/README.md))
-  - [ ] Accept or reject [ADR 0001](docs/adr/0001-ir-framework.md)
+  - [x] [ADR 0001](docs/adr/0001-ir-framework.md) accepted 2026-12-14: xDSL dialects with a CIRCT backend
 - [ ] **Numerics specification** (`NUM-01`–`NUM-04`): integer formats, rounding, saturation, accumulator widths.
 - [ ] **Golden model v0**: an executable Python reference implementing the numerics spec for linear layers and ReLU.
 - [ ] **Reproducible environment** (`CMP-11`): pinned toolchain via Nix or the IIC-OSIC-TOOLS container, and CI that runs the test suite.

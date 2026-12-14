@@ -1,6 +1,6 @@
 # ADR 0001: IR framework
 
-- **Status:** Proposed. The deciding experiment and both follow-up probes have passed (2026-12-14). Awaiting acceptance.
+- **Status:** Accepted on 2026-12-14 by Ilari, after the deciding experiment and both follow-up probes passed.
 - **Date:** 2026-12-13
 - **Roadmap item:** Phase 0, "IR framework decision"
 
@@ -10,7 +10,7 @@ ouroboros needs an intermediate representation for hardware and a way to turn it
 
 The compiler is written in Python, next to the golden model, and mostly by agents. Writing our own SystemVerilog emitter would mean re-solving problems CIRCT has already solved.
 
-## Proposed decision
+## Decision
 
 Build ouroboros's IRs as **xDSL dialects**, lower them in Python to CIRCT's `hw`, `comb` and `seq` dialects, write that out as MLIR text, and let **`circt-opt`** lower and export SystemVerilog.
 
