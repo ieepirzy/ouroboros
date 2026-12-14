@@ -51,7 +51,7 @@ ouroboros builds on the free and open-source EDA ecosystem. This page lists the 
 
 | Tool | Use |
 |---|---|
-| [xDSL](https://github.com/xdslproject/xdsl) | Python-native, MLIR-compatible framework for ouroboros's own dialects (proposed in [ADR 0001](adr/0001-ir-framework.md)) |
+| [xDSL](https://github.com/xdslproject/xdsl) | Python-native, MLIR-compatible framework for ouroboros's own dialects (chosen in [ADR 0001](adr/0001-ir-framework.md)) |
 | [CIRCT](https://github.com/llvm/circt) | Hardware dialects (`hw`, `comb`, `seq`, `sv`) and SystemVerilog export |
 | [onnx](https://github.com/onnx/onnx) | Graph frontend |
 
