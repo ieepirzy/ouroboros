@@ -4,6 +4,19 @@ ouroboros grows from the smallest thing that proves the idea toward frontier-sca
 
 Requirement IDs refer to [docs/requirements.md](docs/requirements.md).
 
+## Scale ladder
+
+The sizes we climb through, all as logic:
+
+| Step | Weights | What is done at this size |
+|---|---|---|
+| 1 | About 1,200 (8×8 digit classifier) | Full flow: bit-exact, placed and routed, timed. Phase I |
+| 2 | About 100,000 (MNIST MLP) | Synthesis, and layout if the tools cope. Phase I |
+| 3 | Hundreds of millions (a small language model) | Whole model emitted and audited against the checkpoint; representative blocks placed and routed; the rest extrapolated. Phase II |
+| 4 | A billion and beyond | Later |
+
+Pre-layout gate counts put bit-serial logic at about 30 transistors per ternary weight and about 90 per 4-bit weight. At the transistor count of a current reticle-sized die (53 billion), a 100M-weight ternary model is a small fraction of one die and a billion ternary weights is about half of one. These are weights only and assume logic reaches that density, which is unproven.
+
 ---
 
 ## Phase 0: Foundations
@@ -22,47 +35,52 @@ Settle the decisions everything else depends on before writing compiler code.
 
 **Exit:** the IR decision is recorded, and the golden model matches PyTorch within the documented quantization semantics.
 
-## Phase I: Prototype, a tiny MLP end to end
+## Phase I: Prototype, a tiny model end to end, in logic
 
-Prove that exploiting fixed weights beats a conventional design, measured after place-and-route.
+Build the fastest form first: every weight is logic, nothing is stored or fetched. Measure how fast that is and what it costs, after place-and-route, against a conventional design. Denser forms that trade speed for area come later, and are judged against this.
 
-**Target model:** a small MNIST MLP (around 100k parameters), INT8 weights and activations.
+Phase I deliberately ignores how many dies a large model would need, packaging, cost and cooling. It does not ignore wires: every speed and area figure is taken after layout.
+
+**Target model:** an 8×8 handwritten-digit classifier (64 → 16 → 10, about 1,200 weights), small enough to place and route quickly. A small MNIST MLP (around 100k parameters) is the scaling point, taken through synthesis and, if the tools cope, layout.
 
 - [ ] ONNX frontend (`CMP-02`) → Model IR (`CMP-03`) with constants and runtime state separated (`CMP-04`)
 - [ ] Quantization to INT8 / INT4 (`CMP-05`), constant folding and zero-weight elimination (`CMP-06`, `OPT-03`)
+- [ ] Linear folding: merge everything linear that sits between two nonlinearities into the weights (biases, normalization scales, adapters), where it leaves the numerics exact (`CMP-06`)
 - [ ] Hardware IR with a per-layer spatial ↔ temporal mapping choice (`CMP-07`)
 - [ ] Constant-coefficient arithmetic via canonical signed digit (CSD) shift-add networks (`OPT-01`); shared partial products within a row (`OPT-02`)
+- [ ] Two lowerings of the same layer, chosen per layer: **fully parallel** (all activation bits at once) and **bit-serial** (one activation bit per clock, one shared accumulator per neuron)
 - [ ] SystemVerilog emission (`CMP-08`)
 - [ ] **Baseline generator** (`BASE-01`): the same model as a conventional SRAM-weights + MAC-array design
 - [ ] Verilator + cocotb testbenches, bit-exact against the golden model (`VER-01`, `VER-02`)
 - [ ] Yosys synthesis and LibreLane / OpenROAD place-and-route on sky130 (`CMP-10`)
-- [ ] Report comparing area, timing and power for hardwired versus baseline, **after routing**, next to Yosys's pre-routing estimates
+- [ ] Report comparing area, timing and power for parallel logic, bit-serial logic and the baseline, **after routing**, next to Yosys's pre-routing estimates. Speed is reported as inferences per second from post-route timing
+- [ ] A labelled extrapolation from those measurements to larger models. It is a model, and is presented as one
 
-**Exit:** a reproducible chart, from one command, showing the hardwired design against the baseline after place-and-route, with every design verified bit-exact. This is the first public result.
+**Exit:** a reproducible chart, from one command, showing parallel logic, bit-serial logic and the baseline after place-and-route, with every design verified bit-exact. This is the first public result.
 
 ### Phase I.5: Real hardware
 
 - [ ] Run the Phase I design on an open-toolchain FPGA (Lattice ECP5 / iCE40 with Yosys + nextpnr)
-- [ ] Mask ROM generation (`OPT-04`) and a ROM-versus-logic comparison per layer
-- [ ] Automated design-space exploration over the mapping dial (`OPT-09`, `OPT-10`), with model accuracy as an objective alongside area, power and timing (`QUA-01`)
+- [ ] Automated design-space exploration over the lowering choice (`OPT-09`, `OPT-10`), with model accuracy as an objective alongside area, power and timing (`QUA-01`)
 - [ ] **First silicon:** a small model on a real shuttle (see below)
 
 #### First silicon plan
 
-**Target:** an 8×8 handwritten-digit classifier (64 → 16 → 10, about 1,200 INT4 weights), using ROM plus a shared multiply-accumulate unit, time-multiplexed, with inputs streamed serially through the narrow pin I/O.
+**Target:** the Phase I classifier (64 → 16 → 10, about 1,200 INT4 weights) as bit-serial logic, with inputs streamed serially through the narrow pin I/O. A small ROM array with shared accumulation has already been taken to an open shuttle by another project (Ankhdjet), so our first chip should show what is ours: weights as logic, next to a conventional baseline.
 
 - [ ] Validate the exact RTL on an iCE40 / ECP5 FPGA board before submitting
 - [ ] Put the **hardwired design and the conventional baseline on the same shuttle**, so the comparison is measured on real silicon under identical conditions
 - [ ] Expose internal state through a debug/readout path, to support later fault-injection and reliability work
-- [ ] Submit to a Tiny Tapeout shuttle (sky130, IHP or GF). Rough estimate: 20–40 tiles for both designs. Expect about a year from submission to chips in hand
+- [ ] Submit to a Tiny Tapeout shuttle (sky130, IHP or GF). Rough estimate from pre-layout gate counts: about 30 tiles for the bit-serial design with 4-bit weights, about 10 with ternary weights, plus the baseline. Expect about a year from submission to chips in hand
 - [ ] Alternative for a full die: a wafer.space GF180 run (check current pricing before budgeting)
 
 Area estimates are rough (a sky130 tile is on the order of a thousand gates). Firm numbers come from the Phase I flow.
 
 ## Phase II: Small transformers
 
-Autoregressive generation with a small LLM (on the order of millions to tens of millions of parameters).
+Autoregressive generation with a small language model, starting at millions of parameters and reaching hundreds of millions (step 3 of the scale ladder), as logic.
 
+- [ ] Mask ROM weight storage as a second way to build a layer (`OPT-04`, `OPT-05`), with a ROM-versus-logic comparison per layer. Needed once a model outgrows what logic alone can hold
 - [ ] Op library: RMSNorm / LayerNorm, RoPE, softmax, SwiGLU, multi-head and grouped-query attention
 - [ ] Programmable glue unit for weight-free ops (norms, activations, attention scores)
 - [ ] State abstraction and a generator for state memories: dynamic KV cache (`CMP-04`)
@@ -97,12 +115,18 @@ These run alongside the phases and produce results in their own right.
 - **Spatial / temporal crossover.** At what model size, process node and concurrency does dissolving weights into logic stop paying off against ROM plus shared compute?
 - **Physical reality versus logical estimates.** How well do synthesis-level metrics predict post-routing area, timing and power for constant-weight designs? Building fast, calibrated cost models for design-space search.
 - **Reliability of hardwired models.** Fault injection into weights and activations; accuracy degradation versus fault rate; mask ROM's immunity to soft errors; aging under a constant workload; using defect tolerance to raise effective yield.
+- **Models shaped for hardwired silicon.** On a GPU a dense matrix is the cheapest layer; in hardwired silicon it is the most expensive. What do structured layers (low-rank, butterfly, sparse), lookup-based approximations and skipping inactive rows cost in accuracy, and what do they save in area? The compiler reports quality next to area for any layer type, which makes this measurable.
 - **Analog backends.** Weights as conductances in resistive or one-time-programmed devices. Fixed weights remove the drift problem that holds back analog in-memory compute.
 
 ## Backlog
 
 Ideas that are interesting but not scheduled:
 
+- Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile
+- Sharing one ROM readout among experts that are rarely active together
+- Shared partial sums and distributed arithmetic as ways to spend fewer adders than one per weight
+- Summing along a wire by charge or time delay instead of with adders
+- Double-sided boards, die stacking and in-chip liquid cooling for very large models
 - Diffusion language models (non-autoregressive, a natural fit for fully spatial hardware)
 - Hardwired draft model on the same die for speculative decoding
 - Aging-aware placement

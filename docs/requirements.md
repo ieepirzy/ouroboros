@@ -29,8 +29,8 @@ The guiding constraint: **the compiler must exploit fixed model weights, not mer
 | OPT-01 | Constant-coefficient arithmetic (shift-add networks, e.g. canonical signed digit encoding). | I |
 | OPT-02 | Shared partial-product computation (multiple constant multiplication). | I |
 | OPT-03 | Zero-weight connection elimination. | I |
-| OPT-04 | Mask ROM generation. | I.5 |
-| OPT-05 | Compute-memory colocation. | I.5 |
+| OPT-04 | Mask ROM generation. | II |
+| OPT-05 | Compute-memory colocation. | II |
 | OPT-06 | Automatic compute tile sizing. | I.5 |
 | OPT-07 | Pipeline optimization. | II |
 | OPT-08 | Physical interconnect optimization. | II |
