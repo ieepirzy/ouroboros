@@ -26,3 +26,23 @@ jobs:
           ruff format --check ouroboros tests scripts
       - name: Test
         run: pytest -q
+
+  hardware:
+    # The same tests with the pinned hardware toolchain on PATH, so the simulation checks run too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: cachix/install-nix-action@v31
+      - name: Install
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+      - name: Toolchain versions
+        run: nix develop --command sh -c 'circt-opt --version | grep -m1 CIRCT; iverilog -V | head -1; yosys -V'
+      - name: Test with hardware tools
+        run: |
+          nix develop --command python -m pytest -q -rs | tee pytest.log
+          ! grep -q "not on PATH" pytest.log
