@@ -30,7 +30,7 @@ Settle the decisions everything else depends on before writing compiler code.
   - [x] [ADR 0001](docs/adr/0001-ir-framework.md) accepted 2026-12-14: xDSL dialects with a CIRCT backend
 - [x] **Numerics specification** (`NUM-01`–`NUM-03`): integer formats, rounding, saturation, accumulator widths. See [docs/numerics.md](docs/numerics.md). `NUM-04` (nonlinear approximations) is Phase II.
 - [x] **Golden model v0**: an executable Python reference implementing the numerics spec for linear layers and ReLU ([ouroboros/golden/](ouroboros/golden/)), matching PyTorch exactly.
-- [ ] **Reproducible environment** (`CMP-11`): pinned toolchain via Nix or the IIC-OSIC-TOOLS container, and CI that runs the test suite.
+- [x] **Reproducible environment** (`CMP-11`): pinned toolchain via Nix ([flake.nix](flake.nix)), and CI that runs the test suite with it.
 - [ ] **Project hygiene**: Python package layout, linting and type checking, issue and PR templates.
   - [x] Package layout, linting, unit tests, CI for lint and tests
   - [ ] Type checking; issue and PR templates
@@ -50,10 +50,17 @@ Phase I deliberately ignores how many dies a large model would need, packaging, 
 - [ ] Linear folding: merge everything linear that sits between two nonlinearities into the weights (biases, normalization scales, adapters), where it leaves the numerics exact (`CMP-06`)
 - [ ] Hardware IR with a per-layer spatial ↔ temporal mapping choice (`CMP-07`)
 - [ ] Constant-coefficient arithmetic via canonical signed digit (CSD) shift-add networks (`OPT-01`); shared partial products within a row (`OPT-02`)
+  - [x] CSD shift-add, with each input's shifted copies shared across a layer, and zero weights costing nothing (`OPT-01`, `OPT-03`)
+  - [ ] Shared partial products (`OPT-02`)
 - [ ] Two lowerings of the same layer, chosen per layer: **fully parallel** (all activation bits at once) and **bit-serial** (one activation bit per clock, one shared accumulator per neuron)
-- [ ] SystemVerilog emission (`CMP-08`)
+  - [x] Fully parallel, for whole models, bit-exact against the golden model ([ouroboros/lower/parallel.py](ouroboros/lower/parallel.py))
+  - [ ] Bit-serial
+  - [ ] One module per neuron, so synthesis and layout can work in pieces
+- [x] SystemVerilog emission through CIRCT (`CMP-08`)
 - [ ] **Baseline generator** (`BASE-01`): the same model as a conventional SRAM-weights + MAC-array design
 - [ ] Verilator + cocotb testbenches, bit-exact against the golden model (`VER-01`, `VER-02`)
+  - [x] Bit-exact simulation against the golden model in CI, with Icarus Verilog and a generated test bench (`VER-01`)
+  - [ ] Verilator and cocotb (`VER-02`)
 - [ ] Yosys synthesis and LibreLane / OpenROAD place-and-route on sky130 (`CMP-10`)
 - [ ] Report comparing area, timing and power for parallel logic, bit-serial logic and the baseline, **after routing**, next to Yosys's pre-routing estimates. Speed is reported as inferences per second from post-route timing
 - [ ] A labelled extrapolation from those measurements to larger models. It is a model, and is presented as one

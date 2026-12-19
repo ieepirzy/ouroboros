@@ -54,6 +54,17 @@ Correctness comes first. Every stage is checked bit-exact against an executable 
 
 **Reality check:** open process kits (sky130, GF180, IHP SG13G2) are many times less dense than the leading-edge nodes commercial chips use. The near-term targets are small models, simulation, FPGAs and small shuttle runs. The compiler is the product. The process node is a backend setting.
 
+## Try it
+
+```sh
+pip install -e ".[dev]"
+nix develop                      # circt-opt, iverilog, yosys at pinned versions
+python -m ouroboros compile models/digits_w4a4.json --out build
+pytest -q                        # includes bit-exact simulation of the generated hardware
+```
+
+`compile` turns the quantized digit classifier into SystemVerilog with every weight as wiring and adders, and no multipliers. The tests simulate that hardware and compare it with the golden model on every held-out image.
+
 ## Documentation
 
 | Document | Contents |

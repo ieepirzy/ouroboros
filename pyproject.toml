@@ -9,7 +9,7 @@ description = "A compiler from fixed model checkpoints to hardwired-weight hardw
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26"]
+dependencies = ["numpy>=1.26", "xdsl==0.79.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6", "scikit-learn>=1.4"]
