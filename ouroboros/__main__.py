@@ -1,9 +1,14 @@
-"""Command line: `python -m ouroboros compile MODEL.json --out DIR`."""
+"""Command line.
+
+python -m ouroboros compile MODEL.json --out DIR    lower a quantized model to SystemVerilog
+python -m ouroboros cost MODEL.json --out DIR       the same, then gate counts and logic depth from Yosys
+"""
 
 import argparse
 from pathlib import Path
 
 from ouroboros.backend import export_systemverilog
+from ouroboros.cost import format_table, measure
 from ouroboros.golden import QuantizedMLP
 from ouroboros.lower import lower_parallel, port_widths
 
@@ -12,16 +17,28 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="ouroboros")
     commands = parser.add_subparsers(dest="command", required=True)
     compile_cmd = commands.add_parser("compile", help="lower a quantized model to SystemVerilog")
-    compile_cmd.add_argument("model", type=Path)
-    compile_cmd.add_argument("--out", type=Path, default=Path("build"))
-    compile_cmd.add_argument("--name", default="mlp", help="name of the generated module")
+    compile_cmd.add_argument("--flat", action="store_true", help="one module for everything, not one per neuron")
+    cost_cmd = commands.add_parser("cost", help="synthesize a quantized model and print its pre-layout cost")
+    for cmd in (compile_cmd, cost_cmd):
+        cmd.add_argument("model", type=Path)
+        cmd.add_argument("--out", type=Path, default=Path("build"))
+        cmd.add_argument("--name", default="mlp", help="name of the generated top module")
     args = parser.parse_args()
 
     model = QuantizedMLP.from_json(args.model.read_text())
-    sv = export_systemverilog(lower_parallel(model, args.name), args.out, args.model.stem)
+    if args.command == "cost":
+        print(format_table(measure(model, args.out, args.model.stem, args.name)))
+        print("Pre-layout: NAND, NOR and NOT gates only, 4 or 2 transistors each, wiring not counted.")
+        return
+    hierarchy = "flat" if args.flat else "neuron"
+    sv = export_systemverilog(lower_parallel(model, args.name, hierarchy), args.out, args.model.stem)
     x_width, y_width = port_widths(model)
     weights = sum(layer.weights.size for layer in model.layers)
-    print(f"{sv}: module {args.name}, {weights} weights, x is {x_width} bits, y is {y_width} bits, fully parallel")
+    shape = "one module" if args.flat else "one module per neuron"
+    print(
+        f"{sv}: module {args.name}, {weights} weights, x is {x_width} bits, y is {y_width} bits, "
+        f"fully parallel, {shape}"
+    )
 
 
 if __name__ == "__main__":
