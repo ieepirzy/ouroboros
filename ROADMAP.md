@@ -55,13 +55,16 @@ Phase I deliberately ignores how many dies a large model would need, packaging, 
 - [ ] Two lowerings of the same layer, chosen per layer: **fully parallel** (all activation bits at once) and **bit-serial** (one activation bit per clock, one shared accumulator per neuron)
   - [x] Fully parallel, for whole models, bit-exact against the golden model ([ouroboros/lower/parallel.py](ouroboros/lower/parallel.py))
   - [ ] Bit-serial
-  - [ ] One module per neuron, so synthesis and layout can work in pieces
+  - [x] One module per neuron, so synthesis and layout can work in pieces
 - [x] SystemVerilog emission through CIRCT (`CMP-08`)
 - [ ] **Baseline generator** (`BASE-01`): the same model as a conventional SRAM-weights + MAC-array design
 - [ ] Verilator + cocotb testbenches, bit-exact against the golden model (`VER-01`, `VER-02`)
   - [x] Bit-exact simulation against the golden model in CI, with Icarus Verilog and a generated test bench (`VER-01`)
   - [ ] Verilator and cocotb (`VER-02`)
 - [ ] Yosys synthesis and LibreLane / OpenROAD place-and-route on sky130 (`CMP-10`)
+  - [x] Yosys synthesis to generic gates, per neuron: gate counts and logic depth before layout ([docs/measurements.md](docs/measurements.md))
+  - [ ] Mapping to the sky130 cell library
+  - [ ] Place and route
 - [ ] Report comparing area, timing and power for parallel logic, bit-serial logic and the baseline, **after routing**, next to Yosys's pre-routing estimates. Speed is reported as inferences per second from post-route timing
 - [ ] A labelled extrapolation from those measurements to larger models. It is a model, and is presented as one
 
