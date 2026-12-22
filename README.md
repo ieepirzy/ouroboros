@@ -64,7 +64,7 @@ python -m ouroboros cost models/digits_w4a4.json --out build
 pytest -q                        # includes bit-exact simulation of the generated hardware
 ```
 
-`compile` turns the quantized digit classifier into SystemVerilog with every weight as wiring and adders, and no multipliers, as one module per neuron. `cost` also synthesizes it and prints gates, transistors and logic depth for each layer. The tests simulate that hardware and compare it with the golden model on every held-out image.
+`compile` turns the quantized digit classifier into SystemVerilog with every weight as wiring and adders, and no multipliers, as one module per neuron. `cost` also synthesizes it and prints gates, transistors and logic depth for each layer. With `--serial` both take one bit of every activation per clock instead of all at once: about a third of the transistors, registers included. The tests simulate that hardware and compare it with the golden model on every held-out image.
 
 ## Documentation
 

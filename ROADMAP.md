@@ -56,7 +56,8 @@ Phase I deliberately ignores how many dies a large model would need, packaging, 
   - [x] Each neuron's sum laid out as an adder tree by the compiler ([ouroboros/lower/tree.py](ouroboros/lower/tree.py))
 - [ ] Two lowerings of the same layer, chosen per layer: **fully parallel** (all activation bits at once) and **bit-serial** (one activation bit per clock, one shared accumulator per neuron)
   - [x] Fully parallel, for whole models, bit-exact against the golden model ([ouroboros/lower/parallel.py](ouroboros/lower/parallel.py))
-  - [ ] Bit-serial
+  - [x] Bit-serial, for whole models, bit-exact against the golden model ([ouroboros/lower/serial.py](ouroboros/lower/serial.py))
+  - [ ] Choosing between them per layer: one switch for the whole model today
   - [x] One module per neuron, so synthesis and layout can work in pieces
 - [x] SystemVerilog emission through CIRCT (`CMP-08`)
 - [ ] **Baseline generator** (`BASE-01`): the same model as a conventional SRAM-weights + MAC-array design
@@ -140,7 +141,9 @@ Ideas that are interesting but not scheduled:
 - Sharing one ROM readout among experts that are rarely active together
 - Several activation bits per clock instead of one (digit-serial), as a width between bit-serial and fully parallel. Shared sums of two save nothing on one-bit values and more on wider ones ([experiments/sharing-scale](experiments/sharing-scale/README.md))
 - Sharing sums only within groups of about 128 neurons. Beyond that the wires cost more than the adders saved ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md))
-- Fewer glitches, which are about half the energy of blocks with shared sums or shared full adders. A register on every shared wire costs about the area that sharing saves, so cheaper ways are worth looking for: registers at a few levels only, or trees whose bits arrive together (same experiment)
+- A ROM block in our own layout flow: the readout as standard cells, the array as a black box with an estimated cell, and the energy of both. Published ROM figures at 7 nm are area estimates without energy, and heat decides the comparison ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md#against-rom))
+- Joining blocks of about 256 inputs into neurons of thousands: adders and registers between blocks, and the wires they need. Wider single blocks do not route (same experiment)
+- Fewer glitches, which are a third to a half of the energy of blocks with shared sums or shared full adders. A register on every shared wire costs about the area that sharing saves, so cheaper ways are worth looking for: registers at a few levels only, or trees whose bits arrive together (same experiment)
 - Training or fine-tuning weights so that more partial sums repeat
 - Summing along a wire by charge or time delay instead of with adders
 - Double-sided boards, die stacking and in-chip liquid cooling for very large models
