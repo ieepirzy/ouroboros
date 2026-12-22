@@ -91,7 +91,7 @@ report global_routed
 write_db $out/global_routed.odb
 if {$::env(STOP) eq "global"} { exit }
 
-detailed_route -output_drc $out/drc.rpt -droute_end_iter 20 -verbose 1
+detailed_route -output_drc $out/drc.rpt -droute_end_iter 40 -verbose 1
 write_db $out/routed.odb
 write_verilog $out/routed.v
 define_process_corner -ext_model_index 0 X

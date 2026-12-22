@@ -27,6 +27,8 @@ if {$::env(STEP) eq "export"} {
   write_verilog $::env(OUT)/gates.v
   write_sdf $::env(OUT)/gates.sdf
   write_db $::env(OUT)/gates.odb
+  # report_power gives a wire's energy to the cell that drives it. Nothing drives an input, so power.py adds those.
+  foreach port [all_inputs -no_clocks] { report_net -digits 4 [get_property $port full_name] }
 } else {
   read_vcd -scope tb/dut $::env(VCD)
   report_activity_annotation
