@@ -125,7 +125,7 @@ Industrial scale. Realistically needs funding and commercial process access.
 
 These run alongside the phases and produce results in their own right.
 
-- **Spatial / temporal crossover.** At what model size, process node and concurrency does dissolving weights into logic stop paying off against ROM plus shared compute?
+- **Spatial / temporal crossover.** At what model size, process node and concurrency does dissolving weights into logic stop paying off against ROM plus shared compute? First 7 nm layouts: [experiments/wide-layer-layout](experiments/wide-layer-layout/README.md).
 - **Physical reality versus logical estimates.** How well do synthesis-level metrics predict post-routing area, timing and power for constant-weight designs? Building fast, calibrated cost models for design-space search.
 - **Reliability of hardwired models.** Fault injection into weights and activations; accuracy degradation versus fault rate; mask ROM's immunity to soft errors; aging under a constant workload; using defect tolerance to raise effective yield.
 - **Models shaped for hardwired silicon.** On a GPU a dense matrix is the cheapest layer; in hardwired silicon it is the most expensive. What do structured layers (low-rank, butterfly, sparse), lookup-based approximations and skipping inactive rows cost in accuracy, and what do they save in area? The compiler reports quality next to area for any layer type, which makes this measurable.
@@ -138,7 +138,9 @@ Ideas that are interesting but not scheduled:
 - Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile
 - Sharing one ROM readout among experts that are rarely active together
 - Several activation bits per clock instead of one (digit-serial), as a width between bit-serial and fully parallel. Shared sums save nothing on one-bit values and more on wider ones ([experiments/sharing-scale](experiments/sharing-scale/README.md))
-- Sharing groups of three or more one-bit inputs, which is where a saving for bit-serial logic would have to come from
+- Sharing groups of three one-bit inputs, so that bit-serial logic gains from sharing too. An adder count gives 1.4 to 1.6× fewer full adders ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md))
+- Sharing sums only within groups of about 128 neurons. Beyond that the wires cost more than the adders saved (same experiment)
+- Registers inside deep adder trees to stop glitches, which are more than half the energy of a shared 4-bit block (same experiment)
 - Training or fine-tuning weights so that more partial sums repeat
 - Summing along a wire by charge or time delay instead of with adders
 - Double-sided boards, die stacking and in-chip liquid cooling for very large models

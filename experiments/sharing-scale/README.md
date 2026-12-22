@@ -53,5 +53,5 @@ Adder bits per weight with no limit on nesting. The first column is without shar
 
 - Random weights. Trained weights may repeat more or less.
 - Adders only. The accumulator and registers that a bit-serial or digit-serial neuron needs are not counted. They weigh most on the narrow end, so the table above flatters it.
-- **No wires.** A shared sum has to reach every neuron that uses it, and at 1,024 neurons that is the open question. Only layout can answer it.
+- **No wires.** A shared sum has to reach every neuron that uses it, and at 1,024 neurons that is the open question. Only layout can answer it. The [layout experiment](../wide-layer-layout/README.md) has since done so up to 256 neurons: sharing pays in groups of about 128.
 - Greedy pairs in blocks of 32 inputs. The compiler's default is 64.
