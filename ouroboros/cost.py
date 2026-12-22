@@ -48,6 +48,7 @@ def measure(
     name: str = "mlp",
     share_levels: int | None = 2,
     adders: Adders = "tree",
+    share_adders: bool = False,
 ) -> tuple[list[LayerCost], int]:
     """Lower `model` with one module per neuron and synthesize it.
 
@@ -55,7 +56,8 @@ def measure(
     """
     if adders == "cells":  # each module is counted without its instances, so this would miss every full adder
         raise ValueError('adders="cells" is for a cell library; gates are counted for "tree" and "word"')
-    sv = export_systemverilog(lower_parallel(model, name, "neuron", share_levels, adders), out_dir, stem)
+    module = lower_parallel(model, name, "neuron", share_levels, adders, share_adders)
+    sv = export_systemverilog(module, out_dir, stem)
     modules, depth = synthesize(sv, name)
     return layer_costs(model, modules, name), depth
 

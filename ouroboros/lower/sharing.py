@@ -12,7 +12,7 @@ Two consequences:
 
 - Values that do not overlap save nothing, because putting them side by side was already free.
 - One-bit values save nothing either: two of them make a two-bit sum. Pairs help in proportion to
-  how wide the activations are.
+  how wide the activations are. On one bit, share sums of three instead (triples.py).
 
 Every level of nesting puts an adder in front of the neurons, so `levels` trades speed for area: 0 shares
 nothing, 1 allows sums of inputs, 2 allows sums of those, None sets no limit.
@@ -30,6 +30,7 @@ from ouroboros.lower.csd import csd
 
 HALF_ADDER = 0.5  # cost of a half adder in full adders, by transistor count (14 against 28)
 NEVER = np.float32(-1e9)
+BLOCK = 64  # inputs searched together
 
 
 @dataclass(frozen=True)
@@ -100,7 +101,7 @@ def unshared(weights: np.ndarray, in_bits: int) -> SharedLayer:
     return SharedLayer(weights.shape[1], (Signal(0, (1 << in_bits) - 1),) * weights.shape[1], rows)
 
 
-def share(weights: np.ndarray, in_bits: int, levels: int | None = None, block: int = 64) -> SharedLayer:
+def share(weights: np.ndarray, in_bits: int, levels: int | None = None, block: int = BLOCK) -> SharedLayer:
     """Find shared partial sums for `weights` (neurons, fan_in), applied to unsigned `in_bits`-bit inputs.
 
     Inputs are taken `block` at a time and only inputs of the same block are ever paired. That keeps the
