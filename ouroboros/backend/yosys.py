@@ -3,7 +3,9 @@
 Each module is synthesized on its own (the hierarchy is kept) and mapped to two-input NAND and NOR
 gates plus inverters. Two figures come back per module: the gates, with a transistor count for
 static CMOS (4 per NAND or NOR, 2 per inverter), and the longest path through the module counted
-in gates. Neither includes wiring; both are estimates until the design has been placed and routed.
+in gates. The longest path through the whole design is measured on the same gates with the hierarchy
+dissolved: it is shorter than the sum over modules in series, whose worst paths need not connect.
+Nothing here includes wiring; these are estimates until the design has been placed and routed.
 """
 
 import json
@@ -25,7 +27,8 @@ ABC_SCRIPT = "+strash;scorr;dc2;dretime;strash;&get,-n;&dch,-f;&nf;&put"
 SCRIPT = (
     "read_verilog -sv {sv}; hierarchy -check -top {top}; synth -noabc -top {top}; "
     f"abc -g cmos2 -script {ABC_SCRIPT}; opt_clean; "
-    "tee -o {stem}.ltp.txt ltp -noff; tee -o {stem}.stat.json stat -json"
+    "tee -o {stem}.ltp.txt ltp -noff; tee -o {stem}.stat.json stat -json; "
+    "flatten; tee -o {stem}.path.txt ltp -noff {top}"
 )
 
 
@@ -38,19 +41,22 @@ class ModuleCost:
     depth: int  # gates on the longest input-to-output path
 
 
-def synthesize(sv: Path, top: str, timeout: float | None = None) -> dict[str, ModuleCost]:
-    """Synthesize `top` and everything below it. Returns the cost of each module by name."""
+def _longest_paths(report: Path) -> dict[str, int]:
+    found = re.findall(r"Longest topological path in (\S+) \(length=(\d+)\)", report.read_text())
+    return {name.lstrip("\\"): int(length) for name, length in found}
+
+
+def synthesize(sv: Path, top: str, timeout: float | None = None) -> tuple[dict[str, ModuleCost], int]:
+    """Synthesize `top` and everything below it.
+
+    Returns the cost of each module by name, and the longest path through the whole design in gates.
+    """
     work, stem = sv.parent, sv.stem
     cmd = [require("yosys"), "-q", "-p", SCRIPT.format(sv=sv.name, top=top, stem=stem)]
     result = subprocess.run(cmd, cwd=work, capture_output=True, text=True, check=False, timeout=timeout)
     if result.returncode != 0:
         raise RuntimeError(f"yosys failed on {sv}:\n{(result.stdout + result.stderr)[-2000:]}")
-    depths = {
-        name.lstrip("\\"): int(length)
-        for name, length in re.findall(
-            r"Longest topological path in (\S+) \(length=(\d+)\)", (work / f"{stem}.ltp.txt").read_text()
-        )
-    }
+    depths = _longest_paths(work / f"{stem}.ltp.txt")
     costs = {}
     for raw_name, stats in json.loads((work / f"{stem}.stat.json").read_text())["modules"].items():
         name = raw_name.lstrip("\\")
@@ -63,4 +69,4 @@ def synthesize(sv: Path, top: str, timeout: float | None = None) -> dict[str, Mo
             transistors=sum(TRANSISTORS[kind] * n for kind, n in cells.items()),
             depth=depths.get(name, 0),
         )
-    return costs
+    return costs, _longest_paths(work / f"{stem}.path.txt").get(top, 0)

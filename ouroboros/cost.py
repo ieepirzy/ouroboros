@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ouroboros.backend import ModuleCost, export_systemverilog, synthesize
 from ouroboros.golden import QuantizedMLP
-from ouroboros.lower import lower_parallel, neuron_module_name
+from ouroboros.lower import Adders, lower_parallel, neuron_module_name, shared_module_name
 
 
 @dataclass(frozen=True)
@@ -15,39 +15,64 @@ class LayerCost:
     nonzero: int
     gates: int
     transistors: int
-    depth: int  # the deepest neuron of the layer, in gates
+    shared: int  # transistors, of those above, in sums that several neurons read
+    depth: int  # upper bound, in gates: the deepest neuron plus the deepest shared sum in front of it
 
 
 def layer_costs(model: QuantizedMLP, modules: dict[str, ModuleCost], name: str = "mlp") -> list[LayerCost]:
-    """Sum per-neuron module costs by layer. The top module must hold no logic of its own."""
+    """Sum module costs by layer. The top module must hold no logic of its own."""
     if modules[name].gates != 0:
         raise ValueError(f"top module {name} has logic of its own; was the design lowered with hierarchy='neuron'?")
     rows = []
     for k, layer in enumerate(model.layers):
-        mine = [modules[neuron_module_name(name, k, i)] for i in range(layer.weights.shape[0])]
+        neurons = [modules[neuron_module_name(name, k, i)] for i in range(layer.weights.shape[0])]
+        shared = modules.get(shared_module_name(name, k), ModuleCost(0, 0, 0))
         rows.append(
             LayerCost(
-                neurons=len(mine),
+                neurons=len(neurons),
                 weights=layer.weights.size,
                 nonzero=int((layer.weights != 0).sum()),
-                gates=sum(m.gates for m in mine),
-                transistors=sum(m.transistors for m in mine),
-                depth=max(m.depth for m in mine),
+                gates=shared.gates + sum(m.gates for m in neurons),
+                transistors=shared.transistors + sum(m.transistors for m in neurons),
+                shared=shared.transistors,
+                depth=shared.depth + max(m.depth for m in neurons),
             )
         )
     return rows
 
 
-def measure(model: QuantizedMLP, out_dir: Path, stem: str, name: str = "mlp") -> list[LayerCost]:
-    """Lower `model` with one module per neuron, synthesize it, and return the cost of each layer."""
-    sv = export_systemverilog(lower_parallel(model, name, hierarchy="neuron"), out_dir, stem)
-    return layer_costs(model, synthesize(sv, name), name)
+def measure(
+    model: QuantizedMLP,
+    out_dir: Path,
+    stem: str,
+    name: str = "mlp",
+    share_levels: int | None = 2,
+    adders: Adders = "tree",
+) -> tuple[list[LayerCost], int]:
+    """Lower `model` with one module per neuron and synthesize it.
+
+    Returns the cost of each layer, and the longest path through the whole model in gates.
+    """
+    sv = export_systemverilog(lower_parallel(model, name, "neuron", share_levels, adders), out_dir, stem)
+    modules, depth = synthesize(sv, name)
+    return layer_costs(model, modules, name), depth
 
 
-def format_table(rows: list[LayerCost]) -> str:
-    head = ("layer", "neurons", "weights", "nonzero", "gates", "transistors", "per weight", "depth")
+def format_table(rows: list[LayerCost], depth: int) -> str:
+    """The table of `measure`'s result. Its last row has the depth measured through the whole model."""
+    head = ("layer", "neurons", "weights", "nonzero", "gates", "transistors", "shared", "per weight", "depth")
     body = [
-        (str(k), r.neurons, r.weights, r.nonzero, r.gates, r.transistors, f"{r.transistors / r.weights:.0f}", r.depth)
+        (
+            str(k),
+            r.neurons,
+            r.weights,
+            r.nonzero,
+            r.gates,
+            r.transistors,
+            r.shared,
+            f"{r.transistors / r.weights:.0f}",
+            r.depth,
+        )
         for k, r in enumerate(rows)
     ]
     weights, transistors = sum(r.weights for r in rows), sum(r.transistors for r in rows)
@@ -59,8 +84,9 @@ def format_table(rows: list[LayerCost]) -> str:
             sum(r.nonzero for r in rows),
             sum(r.gates for r in rows),
             transistors,
+            sum(r.shared for r in rows),
             f"{transistors / weights:.0f}",
-            sum(r.depth for r in rows),  # layers are in series
+            depth,
         )
     )
     cells = [head, *[tuple(f"{c:,}" if isinstance(c, int) else c for c in row) for row in body]]

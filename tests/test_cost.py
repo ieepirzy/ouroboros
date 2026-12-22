@@ -24,38 +24,54 @@ def one_layer(weights, in_bits=4):
 @needs_tools
 def test_a_wire_costs_nothing_and_an_adder_costs_gates(tmp_path):
     # y = x is wiring. y = x0 + x1 is one 4-bit adder with a 5-bit result.
-    (wire,) = measure(one_layer([[1]]), tmp_path / "wire", "dut")
-    (adder,) = measure(one_layer([[1, 1]]), tmp_path / "adder", "dut")
+    (wire,), wire_depth = measure(one_layer([[1]]), tmp_path / "wire", "dut")
+    (adder,), adder_depth = measure(one_layer([[1, 1]]), tmp_path / "adder", "dut")
     assert (wire.gates, wire.transistors, wire.depth) == (0, 0, 0)
     assert 20 <= adder.gates <= 60  # a ripple-carry adder in NAND/NOR/NOT is about 9 gates a bit
     assert adder.depth > 0
+    assert (wire_depth, adder_depth) == (0, adder.depth)  # one neuron is the whole model
 
 
 @needs_tools
 def test_transistors_follow_from_the_gates_and_zero_weights_are_free(tmp_path):
     dense = one_layer([[3, 5, 7, 1], [1, -2, 3, -4]])
     sparse = one_layer([[3, 0, 0, 0], [1, -2, 3, -4]])
-    sv = export_systemverilog(lower_parallel(dense), tmp_path / "dense", "dut")
-    modules = synthesize(sv, "mlp")
+    sv = export_systemverilog(lower_parallel(dense, share_levels=0), tmp_path / "dense", "dut")
+    modules, _ = synthesize(sv, "mlp")
     assert set(modules) == {"mlp", "mlp_l0_n0", "mlp_l0_n1"}
     assert modules["mlp"].gates == 0
     for cost in modules.values():
         assert 2 * cost.gates <= cost.transistors <= 4 * cost.gates
     (dense_row,) = layer_costs(dense, modules)
-    (sparse_row,) = measure(sparse, tmp_path / "sparse", "dut")
+    (sparse_row,), _ = measure(sparse, tmp_path / "sparse", "dut", share_levels=0)
     assert dense_row.gates == modules["mlp_l0_n0"].gates + modules["mlp_l0_n1"].gates
     assert (dense_row.weights, dense_row.nonzero, sparse_row.nonzero) == (8, 8, 5)
     assert sparse_row.gates < dense_row.gates
 
 
 @needs_tools
-def test_digit_classifier_cost_is_in_the_measured_range(tmp_path):
-    # Measured 2026-12-19: 301,334 transistors, depth 65 + 44. The bounds allow for tool-version drift.
+def test_shared_sums_are_counted_once_and_in_front_of_the_neurons(tmp_path):
+    model = one_layer([[3, 5, 7, 1], [3, 5, 7, -4], [3, 5, -7, 2]], in_bits=8)
+    modules, depth = synthesize(export_systemverilog(lower_parallel(model), tmp_path, "dut"), "mlp")
+    shared, neurons = modules["mlp_l0_shared"], [modules[f"mlp_l0_n{i}"] for i in range(3)]
+    (row,) = layer_costs(model, modules)
+    assert row.shared == shared.transistors > 0
+    assert row.transistors == shared.transistors + sum(n.transistors for n in neurons)
+    assert max(n.depth for n in neurons) < depth <= row.depth == shared.depth + max(n.depth for n in neurons)
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("share_levels", "adders", "transistors", "depth"),
+    # Measured 2026-12-22. The bounds below allow for tool-version drift, and are narrower than the gaps.
+    [(0, "word", 301_334, 109), (0, "tree", 284_842, 82), (2, "tree", 181_470, 106)],
+)
+def test_digit_classifier_cost_is_in_the_measured_range(share_levels, adders, transistors, depth, tmp_path):
     model = QuantizedMLP.from_json((MODELS / "digits_w4a4.json").read_text())
-    first, last = measure(model, tmp_path, "dut")
+    (first, last), measured = measure(model, tmp_path, "dut", share_levels=share_levels, adders=adders)
     assert (first.neurons, first.weights, last.neurons, last.weights) == (16, 1024, 10, 160)
-    assert 250_000 < first.transistors + last.transistors < 350_000
-    assert 40 < first.depth < 90 and 25 < last.depth < 65
+    assert first.transistors + last.transistors == pytest.approx(transistors, rel=0.025)
+    assert measured == pytest.approx(depth, rel=0.1)
 
 
 def test_layer_costs_refuses_a_top_module_with_logic():
@@ -65,7 +81,7 @@ def test_layer_costs_refuses_a_top_module_with_logic():
         layer_costs(model, flat)
 
 
-def test_table_totals_add_up_and_depths_add_in_series():
-    rows = [LayerCost(16, 1024, 770, 1000, 3600, 60), LayerCost(10, 160, 142, 500, 1800, 40)]
-    lines = format_table(rows).splitlines()
-    assert lines[-1].split() == ["all", "26", "1,184", "912", "1,500", "5,400", "5", "100"]
+def test_table_totals_add_up_and_depth_is_the_measured_one():
+    rows = [LayerCost(16, 1024, 770, 1000, 3600, 700, 60), LayerCost(10, 160, 142, 500, 1800, 200, 40)]
+    lines = format_table(rows, 90).splitlines()
+    assert lines[-1].split() == ["all", "26", "1,184", "912", "1,500", "5,400", "900", "5", "90"]

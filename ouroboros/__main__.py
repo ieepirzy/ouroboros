@@ -23,15 +23,28 @@ def main() -> None:
         cmd.add_argument("model", type=Path)
         cmd.add_argument("--out", type=Path, default=Path("build"))
         cmd.add_argument("--name", default="mlp", help="name of the generated top module")
+        cmd.add_argument(
+            "--share-levels",
+            type=int,
+            default=2,
+            help="how deep sums shared between neurons may nest: more is smaller but slower, 0 shares nothing",
+        )
+        cmd.add_argument(
+            "--adders",
+            choices=["tree", "word"],
+            default="tree",
+            help="lay out each neuron's sum as full adders, or leave a wide addition to the synthesis tool",
+        )
     args = parser.parse_args()
 
     model = QuantizedMLP.from_json(args.model.read_text())
     if args.command == "cost":
-        print(format_table(measure(model, args.out, args.model.stem, args.name)))
+        print(format_table(*measure(model, args.out, args.model.stem, args.name, args.share_levels, args.adders)))
         print("Pre-layout: NAND, NOR and NOT gates only, 4 or 2 transistors each, wiring not counted.")
         return
     hierarchy = "flat" if args.flat else "neuron"
-    sv = export_systemverilog(lower_parallel(model, args.name, hierarchy), args.out, args.model.stem)
+    module = lower_parallel(model, args.name, hierarchy, args.share_levels, args.adders)
+    sv = export_systemverilog(module, args.out, args.model.stem)
     x_width, y_width = port_widths(model)
     weights = sum(layer.weights.size for layer in model.layers)
     shape = "one module" if args.flat else "one module per neuron"
