@@ -10,7 +10,7 @@ from pathlib import Path
 from ouroboros.backend import export_systemverilog
 from ouroboros.cost import format_table, measure
 from ouroboros.golden import QuantizedMLP
-from ouroboros.lower import lower_parallel, port_widths
+from ouroboros.lower import lower_parallel, lower_serial, port_widths, serial_timing
 
 
 def main() -> None:
@@ -41,24 +41,37 @@ def main() -> None:
             action="store_true",
             help="build full adders that several neurons need once; worth it on one-bit activations",
         )
+        cmd.add_argument(
+            "--serial",
+            action="store_true",
+            help="take one bit of every activation per clock; --share-levels then has no effect",
+        )
     args = parser.parse_args()
 
     model = QuantizedMLP.from_json(args.model.read_text())
     if args.command == "cost":
-        options = (args.name, args.share_levels, args.adders, args.share_adders)
+        options = (args.name, args.share_levels, args.adders, args.share_adders, args.serial)
         print(format_table(*measure(model, args.out, args.model.stem, *options)))
-        print("Pre-layout: NAND, NOR and NOT gates only, 4 or 2 transistors each, wiring not counted.")
+        print(
+            "Pre-layout: NAND, NOR and NOT gates, 4 or 2 transistors each, and registers of 24. Wiring is not counted."
+        )
         return
     hierarchy = "flat" if args.flat else "neuron"
-    module = lower_parallel(model, args.name, hierarchy, args.share_levels, args.adders, args.share_adders)
-    sv = export_systemverilog(module, args.out, args.model.stem)
     x_width, y_width = port_widths(model)
+    if args.serial:
+        module = lower_serial(model, args.name, hierarchy, args.adders, args.share_adders)
+        timing = serial_timing(model)
+        x_width = model.layers[0].weights.shape[1]
+        schedule = (
+            f"bit-serial: an input every {timing.interval} clocks, its result {timing.latency} clocks after start"
+        )
+    else:
+        module = lower_parallel(model, args.name, hierarchy, args.share_levels, args.adders, args.share_adders)
+        schedule = "fully parallel"
+    sv = export_systemverilog(module, args.out, args.model.stem)
     weights = sum(layer.weights.size for layer in model.layers)
     shape = "one module" if args.flat else "one module per neuron"
-    print(
-        f"{sv}: module {args.name}, {weights} weights, x is {x_width} bits, y is {y_width} bits, "
-        f"fully parallel, {shape}"
-    )
+    print(f"{sv}: module {args.name}, {weights} weights, x is {x_width} bits, y is {y_width} bits, {schedule}, {shape}")
 
 
 if __name__ == "__main__":
