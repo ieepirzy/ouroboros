@@ -4,7 +4,50 @@ Figures the compiler has produced so far, with the command that reproduces each.
 
 Everything on this page is **pre-layout**: gate counts and logic depth from synthesis, with no wiring. Phase I's real figures are area and timing after place and route ([ROADMAP.md](../ROADMAP.md)). Treat these as a first look, not a result.
 
+## 2026-12-22: shared sums and explicit adder trees
+
+```sh
+nix develop
+python -m ouroboros cost models/digits_w4a4.json --out build                                   # the default
+python -m ouroboros cost models/digits_w4a4.json --out build --share-levels 0 --adders word    # as on 2026-12-19
+```
+
+The same two models and the same counting as below, with two additions to the compiler. **Shared sums** (`OPT-02`): a partial sum that several neurons of a layer need is computed once. **Adder trees**: the compiler lays out each neuron's sum as full adders itself, instead of handing Yosys one wide addition. `--share-levels` sets how deep shared sums may be built from other shared sums; 9 is deeper than either model goes.
+
+| Shared sums | Adders | 4-bit: transistors | Per weight | Depth | 8-bit: transistors | Per weight | Depth |
+|---|---|---|---|---|---|---|---|
+| none | word | 301,334 | 255 | 109 | 840,858 | 710 | 146 |
+| none | tree | 284,842 | 241 | 82 | 759,470 | 641 | 108 |
+| 1 level | tree | 204,406 | 173 | 91 | 539,026 | 455 | 127 |
+| **2 levels (default)** | **tree** | **181,470** | **153** | **106** | **473,094** | **400** | **143** |
+| no limit | tree | 172,728 | 146 | 114 | 450,040 | 380 | 160 |
+
+Depth is the longest path through the whole model, in gates. All variants are bit-exact against the golden model on the 540 held-out images.
+
+- **The default uses 40% fewer transistors for the 4-bit model and 44% fewer for the 8-bit one, at slightly lower depth.** Sharing brings the area down. The trees pay for the time it costs.
+- **Sharing puts adders in front of the neurons, so it costs depth.** Two levels get most of the saving. One level is the choice for speed.
+- **Where the trees win:** no sign extension, one constant per sum for sign corrections, bias and rounding, and a rounding step that needs no adder of its own.
+
+### Predicting area without synthesis
+
+A full adder turns three bits into two, so a sum costs about one full adder for each bit that goes in and does not come out. `SharedLayer.adder_bits()` counts those bits from the weights alone:
+
+| Model | Share levels | Adder bits | Transistors | Transistors per adder bit |
+|---|---|---|---|---|
+| 4-bit | 0 | 5,371 | 284,842 | 53.0 |
+| 4-bit | 2 | 3,734 | 181,470 | 48.6 |
+| 4-bit | no limit | 3,595 | 172,728 | 48.0 |
+| 8-bit | 0 | 14,193 | 759,470 | 53.5 |
+| 8-bit | 2 | 9,307 | 473,094 | 50.8 |
+| 8-bit | no limit | 8,999 | 450,040 | 50.0 |
+
+The estimate takes milliseconds to seconds, and lands within 6% of synthesis with one constant of 51. Six points from two small models, before layout: enough to steer a search, not to quote as area.
+
+How the saving changes with the number of neurons and the width of the activations is measured in [experiments/sharing-scale](../experiments/sharing-scale/README.md).
+
 ## 2026-12-19: the digit classifier as fully parallel logic
+
+These figures are from before shared sums and adder trees. To get them now, add `--share-levels 0 --adders word`. The total depth is now measured through the whole model; for these two designs it is the same number as the sum over layers.
 
 ```sh
 nix develop
@@ -58,5 +101,5 @@ Synthesis of this model did not finish in 250 s on 2026-12-14, and the flat modu
 
 - No wiring, no placement, no timing. Each neuron reads up to 64 inputs, and routing them is not counted.
 - NAND, NOR and NOT only. A real cell library has XOR and full-adder cells, which would lower the gate count and the depth.
-- No shared partial products within a neuron (`OPT-02`), and the sum of each neuron is left to Yosys to arrange.
+- No shared partial sums (`OPT-02`), and the sum of each neuron is left to Yosys to arrange. Both came later, see above.
 - The 4-bit quantizer loses 6 points of accuracy against float. A better one changes the weights, and with them these counts.

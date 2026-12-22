@@ -49,9 +49,10 @@ Phase I deliberately ignores how many dies a large model would need, packaging, 
 - [ ] Quantization to INT8 / INT4 (`CMP-05`), constant folding and zero-weight elimination (`CMP-06`, `OPT-03`)
 - [ ] Linear folding: merge everything linear that sits between two nonlinearities into the weights (biases, normalization scales, adapters), where it leaves the numerics exact (`CMP-06`)
 - [ ] Hardware IR with a per-layer spatial ↔ temporal mapping choice (`CMP-07`)
-- [ ] Constant-coefficient arithmetic via canonical signed digit (CSD) shift-add networks (`OPT-01`); shared partial products within a row (`OPT-02`)
+- [x] Constant-coefficient arithmetic via canonical signed digit (CSD) shift-add networks (`OPT-01`); shared partial sums (`OPT-02`)
   - [x] CSD shift-add, with each input's shifted copies shared across a layer, and zero weights costing nothing (`OPT-01`, `OPT-03`)
-  - [ ] Shared partial products (`OPT-02`)
+  - [x] Partial sums shared between the neurons of a layer, and within a neuron ([ouroboros/lower/sharing.py](ouroboros/lower/sharing.py), `OPT-02`)
+  - [x] Each neuron's sum laid out as an adder tree by the compiler ([ouroboros/lower/tree.py](ouroboros/lower/tree.py))
 - [ ] Two lowerings of the same layer, chosen per layer: **fully parallel** (all activation bits at once) and **bit-serial** (one activation bit per clock, one shared accumulator per neuron)
   - [x] Fully parallel, for whole models, bit-exact against the golden model ([ouroboros/lower/parallel.py](ouroboros/lower/parallel.py))
   - [ ] Bit-serial
@@ -136,7 +137,9 @@ Ideas that are interesting but not scheduled:
 
 - Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile
 - Sharing one ROM readout among experts that are rarely active together
-- Shared partial sums and distributed arithmetic as ways to spend fewer adders than one per weight
+- Several activation bits per clock instead of one (digit-serial), as a width between bit-serial and fully parallel. Shared sums save nothing on one-bit values and more on wider ones ([experiments/sharing-scale](experiments/sharing-scale/README.md))
+- Sharing groups of three or more one-bit inputs, which is where a saving for bit-serial logic would have to come from
+- Training or fine-tuning weights so that more partial sums repeat
 - Summing along a wire by charge or time delay instead of with adders
 - Double-sided boards, die stacking and in-chip liquid cooling for very large models
 - Diffusion language models (non-autoregressive, a natural fit for fully spatial hardware)
