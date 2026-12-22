@@ -26,6 +26,7 @@ HIERARCHIES = ["neuron", "flat"]
 LAYOUTS = [
     ("neuron", 2, "tree", False),
     ("neuron", None, "tree", False),
+    ("neuron", 1, "tree", True),
     ("neuron", 0, "tree", False),
     ("neuron", None, "word", False),
     ("neuron", 0, "word", False),
@@ -61,7 +62,7 @@ def model_of(layers, in_bits):
 
 
 @needs_tools
-@pytest.mark.parametrize("layout", LAYOUTS[:2] + LAYOUTS[-2:], ids=str)
+@pytest.mark.parametrize("layout", LAYOUTS[:3] + LAYOUTS[-2:], ids=str)
 @pytest.mark.parametrize("name", ["digits_w4a4.json", "digits_w8a8.json"])
 def test_digit_classifier_is_bit_exact(name, layout, tmp_path):
     # The simulator takes most of this file's time here; the smaller models below cover every layout.
