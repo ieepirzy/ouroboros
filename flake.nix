@@ -14,6 +14,10 @@
         default = pkgs.mkShell {
           packages = [ pkgs.circt pkgs.iverilog pkgs.yosys ];
         };
+        # Adds place and route, for experiments/wide-layer-layout.
+        layout = pkgs.mkShell {
+          packages = [ pkgs.circt pkgs.iverilog pkgs.yosys pkgs.openroad ];
+        };
       });
     };
 }

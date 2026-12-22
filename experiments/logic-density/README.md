@@ -67,7 +67,7 @@ These count weights only. A language model also needs a KV cache, attention scor
 
 ## Limits
 
-- Pre-layout gate counts, not area after place and route. Wiring is not counted, and for this kind of design it will matter.
+- Pre-layout gate counts, not area after place and route. Wiring is not counted, and for this kind of design it will matter. Laid-out blocks are in [wide-layer-layout](../wide-layer-layout/README.md).
 - The NAND/NOR-only gate set inflates the count. A real cell library has XOR and full-adder cells.
 - Random weights, not a trained model.
 - Combinational only, no pipeline registers.
