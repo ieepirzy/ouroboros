@@ -4,6 +4,25 @@ Figures the compiler has produced so far, with the command that reproduces each.
 
 Everything on this page is **pre-layout**: gate counts and logic depth from synthesis, with no wiring. Phase I's real figures are area and timing after place and route ([ROADMAP.md](../ROADMAP.md)). Treat these as a first look, not a result.
 
+## 2026-12-22: shared full adders
+
+```sh
+nix develop
+python -m ouroboros cost models/digits_w4a4.json --out build --share-levels 1 --share-adders
+```
+
+The same two models and the same counting as below, with one more option. A full adder that several neurons need is built once (`--share-adders`, off by default).
+
+| Shared sums | 4-bit: transistors | with shared full adders | Depth | 8-bit: transistors | with shared full adders | Depth |
+|---|---|---|---|---|---|---|
+| none | 284,842 | 193,678 | 82 → 96 | 759,470 | 522,346 | 108 → 126 |
+| 1 level | 204,406 | 184,492 | 91 → 103 | 539,026 | 477,506 | 127 → 138 |
+| 2 levels (default) | 181,470 | 178,288 | 106 → 112 | 473,094 | 466,444 | 143 → 151 |
+
+- **Alone, it saves 31 to 32%.** On top of the default shared sums only 1 to 2% is left to find.
+- **With one level of shared sums it matches the default** to within 2% in area, at slightly less depth.
+- Its real use is one-bit activations, where shared sums save nothing. Those are measured in layout: [experiments/wide-layer-layout](../experiments/wide-layer-layout/README.md#sharing-sums-of-three).
+
 ## 2026-12-22: shared sums and explicit adder trees
 
 ```sh

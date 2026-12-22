@@ -4,10 +4,13 @@ Each neuron is one sum. A weight contributes one shifted copy of its input per c
 term, added if the term is positive and subtracted if negative. There are no multipliers. Shifts are
 wiring, so they cost no gates.
 
-Two options decide what the adders look like. Neither changes what is computed.
+Three options decide what the adders look like. None changes what is computed.
     share_levels=2      Sums that several neurons of a layer need are computed once (sharing.py), nested at
                         most this deep. More levels save area and cost speed. 0 shares nothing, None sets
                         no limit.
+    share_adders=True   Full adders that several neurons need are built once as well (triples.py). This is what
+                        saves on one-bit activations, where shared sums of two save nothing. On wide ones
+                        it finds little that share_levels=2 has left. Not for adders="word".
     adders="tree"       Each neuron's sum is laid out here as full adders, bit by bit (tree.py).
     adders="cells"      The same trees, with every full adder an instance of one module, `{name}_fa`, whose
                         outputs are inverted. For libraries whose full-adder cell works that way, such as
@@ -33,7 +36,7 @@ Two shapes of the same logic:
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
+from functools import cached_property, partial
 from typing import Literal
 
 import numpy as np
@@ -43,8 +46,9 @@ from xdsl.ir import Block, Operation, Region, SSAValue
 
 from ouroboros.golden.mlp import Layer, QuantizedMLP
 from ouroboros.golden.numerics import accumulator_range, signed_width
-from ouroboros.lower.sharing import SharedLayer, share
-from ouroboros.lower.tree import Columns
+from ouroboros.lower.sharing import BLOCK, SharedLayer, share
+from ouroboros.lower.tree import Columns, full_adder
+from ouroboros.lower.triples import Input, Use, share_adders
 
 IN = hw.DirectionAttr(hw.Direction.INPUT)
 OUT = hw.DirectionAttr(hw.Direction.OUTPUT)
@@ -95,7 +99,7 @@ class _Builder:
     def add(self, terms: list[SSAValue], width: int) -> SSAValue:
         return terms[0] if len(terms) == 1 else self.emit(comb.AddOp(terms, IntegerType(width)))
 
-    def full_adder(self, module: str, x: SSAValue, y: SSAValue, z: SSAValue) -> tuple[SSAValue, SSAValue]:
+    def full_adder_cell(self, module: str, x: SSAValue, y: SSAValue, z: SSAValue) -> tuple[SSAValue, SSAValue]:
         """(inverted carry, inverted sum) of three bits, as an instance of `module`."""
         inputs, outputs = [("a", x), ("b", y), ("c", z)], [("cn", IntegerType(1)), ("sn", IntegerType(1))]
         inst = hw.InstanceOp("fa", SymbolRefAttr(module), inputs, outputs)
@@ -126,7 +130,8 @@ class _LayerPlan:
     width: int  # of the accumulator the numerics specification defines for this layer
     last: bool
     adders: Adders
-    full_adder: str  # module to use for full adders if adders is "cells"
+    cell: str  # module to use for full adders if adders is "cells"
+    share_adders: bool
 
     @property
     def fan_in(self) -> int:
@@ -136,13 +141,85 @@ class _LayerPlan:
     def out_width(self) -> int:
         return self.width if self.last else self.layer.out_bits
 
+    def constant_and_width(self, i: int) -> tuple[int, int]:
+        """What neuron i adds to its inputs' sum, and the bits that hold the total."""
+        bias = int(self.layer.bias[i])
+        if self.last:
+            return bias, self.width
+        # The specification rounds after ReLU: (max(acc, 0) + half) >> shift. Adding half before ReLU gives the
+        # same integer, since a negative acc plus half is below 2**shift. So half joins the bias, and the second
+        # adder is gone. The accumulator is internal here, so it can be as narrow as this neuron allows.
+        constant = bias + (1 << self.layer.shift >> 1)
+        reach = accumulator_range(self.layer.weights[i : i + 1], np.array([constant]), self.act_bits)
+        return constant, signed_width(*reach)
+
+    @cached_property
+    def bits(self) -> "_Bits":
+        return _Bits(self)
+
+
+class _Bits:
+    """The bits each neuron of a layer adds up, after full adders that several neurons need were taken out.
+
+    Every bit of every signal is a wire. The shared full adders' outputs are more wires, numbered after them.
+    Some of those outputs exist only inverted, because that is how the cell gives them or because more of the
+    adder's inputs were at hand that way.
+    """
+
+    def __init__(self, plan: _LayerPlan) -> None:
+        signals = plan.sums.signals
+        self.wires = [(j, n) for j, signal in enumerate(signals) for n in range(signal.width)]
+        number = {wire: k for k, wire in enumerate(self.wires)}
+        rows: list[list[Use]] = []
+        self.constants: list[int] = []
+        for i, row in enumerate(plan.sums.rows):
+            constant, width = plan.constant_and_width(i)
+            uses = []
+            for j, shift, sign in row:
+                signal = signals[j]
+                for n in range(min(signal.width, width - shift)):
+                    counts_negative = signal.signed and n == signal.width - 1
+                    inverted = (sign < 0) != counts_negative
+                    constant -= inverted << (shift + n)  # subtracting d is adding 1 - d, and subtracting 1
+                    uses.append((number[j, n], shift + n, inverted))
+            rows.append(uses)
+            self.constants.append(constant)
+        if plan.share_adders:
+            block: list[int] = []
+            for j, signal in enumerate(signals):
+                block.append(j // BLOCK if signal.parts is None else block[signal.parts[0]])
+            shared = share_adders(rows, [block[j] for j, _ in self.wires])
+            rows, self.adders = shared.rows, shared.adders
+        else:
+            self.adders = ()
+        self.rows = rows
+        self.ready = [signals[j].ready for j, _ in self.wires]
+        self.inverted = [False] * len(self.wires)  # whether the wire carries the inverse of its bit
+        for adder in self.adders:
+            self.ready += [max(self.ready[wire] for wire, _ in adder) + 2] * 2
+            self.inverted += [self.adds_inverses(adder) != (plan.adders == "cells")] * 2
+
+    def adds_inverses(self, adder: tuple[Input, Input, Input]) -> bool:
+        """Whether to feed a full adder the inverses of its three bits: if that is what most of the wires carry."""
+        return sum(self.inverted[wire] != inverted for wire, inverted in adder) >= 2
+
 
 class _Signals:
-    """The signals of a layer as seen from one module. Each is read once, on demand."""
+    """The signals of a layer as seen from one module. Each is read once, on demand.
 
-    def __init__(self, b: _Builder, sums: SharedLayer, read: Callable[[int], SSAValue]) -> None:
-        self.b, self.sums, self.read = b, sums, read
+    `read` gives a whole signal, `read_output` one output of a shared full adder, by its wire number.
+    """
+
+    def __init__(
+        self,
+        b: _Builder,
+        plan: _LayerPlan,
+        read: Callable[[int], SSAValue],
+        read_output: Callable[[int], SSAValue],
+    ) -> None:
+        self.b, self.plan, self.sums, self.read, self.read_output = b, plan, plan.sums, read, read_output
         self.values: dict[int, SSAValue] = {}
+        self.outputs: dict[int, SSAValue] = {}
         self.bits: dict[tuple[int, int], SSAValue] = {}
         self.words: dict[tuple[int, int, int, int], SSAValue] = {}
 
@@ -156,6 +233,15 @@ class _Signals:
             whole = self.sums.signals[i].width == 1
             self.bits[i, n] = self.value(i) if whole else self.b.extract(self.value(i), n, 1)
         return self.bits[i, n]
+
+    def wire(self, k: int) -> SSAValue:
+        """Wire k of `plan.bits`."""
+        wires = self.plan.bits.wires
+        if k < len(wires):
+            return self.bit(*wires[k])
+        if k not in self.outputs:
+            self.outputs[k] = self.read_output(k)
+        return self.outputs[k]
 
     def word(self, i: int, low: int, bits: int, at: int, width: int) -> SSAValue:
         """Bits [low +: bits] of signal i, moved to bit `at` of a word that is otherwise zero, cut to `width`."""
@@ -196,22 +282,36 @@ def _word_sum(b: _Builder, signals: _Signals, row: tuple[tuple[int, int, int], .
     return b.emit(comb.SubOp(pos, b.add(minus, width), IntegerType(width))) if minus else pos
 
 
-def _tree_sum(
-    b: _Builder,
-    signals: _Signals,
-    row: tuple[tuple[int, int, int], ...],
-    constant: int,
-    width: int,
-    full_adder: str | None,
-) -> SSAValue:
-    """One neuron's sum as an explicit adder tree. Exact modulo 2**width, like `_word_sum`."""
-    columns = Columns(b, width, constant, partial(b.full_adder, full_adder) if full_adder else None)
-    for i, shift, sign in row:
-        signal = signals.sums.signals[i]
-        for n in range(min(signal.width, width - shift)):
-            counts_negative = signal.signed and n == signal.width - 1
-            columns.add_bit(signals.bit(i, n), shift + n, (sign < 0) != counts_negative, signal.ready)
+def _tree_sum(b: _Builder, signals: _Signals, plan: _LayerPlan, i: int, width: int) -> SSAValue:
+    """Neuron i's sum as an explicit adder tree. Exact modulo 2**width, like `_word_sum`."""
+    bits = plan.bits
+    cell = partial(b.full_adder_cell, plan.cell) if plan.adders == "cells" else None
+    columns = Columns(b, width, bits.constants[i], cell)
+    for wire, column, inverted in bits.rows[i]:
+        columns.add_bit(signals.wire(wire), column, inverted != bits.inverted[wire], bits.ready[wire])
     return columns.sum()
+
+
+def _shared_adders(b: _Builder, plan: _LayerPlan, values: list[SSAValue]) -> dict[int, SSAValue]:
+    """The outputs of the layer's shared full adders, by wire number. `values` are its signals."""
+    bits, outputs = plan.bits, {}
+    signals = _Signals(b, plan, values.__getitem__, outputs.__getitem__)
+    inverse: dict[int, SSAValue] = {}
+    for n, adder in enumerate(bits.adders):
+        adds_inverses = bits.adds_inverses(adder)
+        inputs = []
+        for wire, inverted in sorted(adder, key=lambda use: bits.ready[use[0]]):  # the last input is the fastest
+            value = signals.wire(wire)
+            if (bits.inverted[wire] != inverted) != adds_inverses:
+                if wire not in inverse:
+                    inverse[wire] = b.emit(comb.XorOp([value, b.const(1, 1)], IntegerType(1)))
+                value = inverse[wire]
+            inputs.append(value)
+        add = partial(b.full_adder_cell, plan.cell) if plan.adders == "cells" else partial(full_adder, b)
+        carry, total = add(*inputs)
+        first = len(bits.wires) + 2 * n
+        outputs[first], outputs[first + 1] = total, carry
+    return outputs
 
 
 def _shared_sums(b: _Builder, sums: SharedLayer, inputs: list[SSAValue]) -> list[SSAValue]:
@@ -277,19 +377,13 @@ def _clamp(b: _Builder, acc: SSAValue, width: int, shift: int, out_bits: int) ->
 
 def _neuron(b: _Builder, signals: _Signals, plan: _LayerPlan, i: int) -> SSAValue:
     """Neuron i of a layer: its accumulator in the last layer, its requantized activation otherwise."""
-    layer, row, bias = plan.layer, plan.sums.rows[i], int(plan.layer.bias[i])
+    layer = plan.layer
     if plan.adders == "word":
-        acc = _word_sum(b, signals, row, bias, plan.width)
+        acc = _word_sum(b, signals, plan.sums.rows[i], int(layer.bias[i]), plan.width)
         return acc if plan.last else _relu_requantize(b, acc, plan.width, layer.shift, layer.out_bits)
-    full_adder = plan.full_adder if plan.adders == "cells" else None
-    if plan.last:
-        return _tree_sum(b, signals, row, bias, plan.width, full_adder)
-    # The specification rounds after ReLU: (max(acc, 0) + half) >> shift. Adding half before ReLU gives the
-    # same integer, since a negative acc plus half is below 2**shift. So half joins the bias, and the second
-    # adder is gone. The accumulator is internal here, so it can be as narrow as this neuron allows.
-    constant = bias + (1 << layer.shift >> 1)
-    width = signed_width(*accumulator_range(layer.weights[i : i + 1], np.array([constant]), plan.act_bits))
-    return _clamp(b, _tree_sum(b, signals, row, constant, width, full_adder), width, layer.shift, layer.out_bits)
+    _, width = plan.constant_and_width(i)
+    acc = _tree_sum(b, signals, plan, i, width)
+    return acc if plan.last else _clamp(b, acc, width, layer.shift, layer.out_bits)
 
 
 def _inputs(b: _Builder, bus: SSAValue, plan: _LayerPlan) -> list[SSAValue]:
@@ -297,23 +391,31 @@ def _inputs(b: _Builder, bus: SSAValue, plan: _LayerPlan) -> list[SSAValue]:
 
 
 class _SharedBus:
-    """Where each shared sum that some neuron reads sits on the layer's t bus."""
+    """Where each shared sum and each shared full adder's output that some neuron reads sits on the layer's t bus."""
 
-    def __init__(self, sums: SharedLayer) -> None:
+    def __init__(self, plan: _LayerPlan) -> None:
+        sums = plan.sums
+        if plan.adders == "word":
+            read, outputs = {j for row in sums.rows for j, _, _ in row}, set()
+        else:
+            wires = plan.bits.wires
+            used = {wire for row in plan.bits.rows for wire, _, _ in row}
+            read, outputs = {wires[k][0] for k in used if k < len(wires)}, {k for k in used if k >= len(wires)}
         self.offset: dict[int, int] = {}
+        self.output_offset: dict[int, int] = {}
         self.width = 0
-        for i in sorted({i for row in sums.rows for i, _, _ in row if i >= sums.inputs}):
-            self.offset[i] = self.width
-            self.width += sums.signals[i].width
+        for j in sorted(j for j in read if j >= sums.inputs):
+            self.offset[j] = self.width
+            self.width += sums.signals[j].width
+        for k in sorted(outputs):
+            self.output_offset[k] = self.width
+            self.width += 1
 
 
 def _full_adder_module(name: str) -> hw.HWModuleOp:
     module_type, block = _module([("a", 1), ("b", 1), ("c", 1)], ("cn", 1), ("sn", 1))
-    b, bit = _Builder(), IntegerType(1)
-    x, y, z = block.args
-    half = b.emit(comb.XorOp([x, y], bit))
-    carry = b.emit(comb.OrOp([b.emit(comb.AndOp([x, y], bit)), b.emit(comb.AndOp([half, z], bit))], bit))
-    inverted = [b.emit(comb.XorOp([v, b.const(1, 1)], bit)) for v in (carry, b.emit(comb.XorOp([half, z], bit)))]
+    b = _Builder()
+    inverted = [b.emit(comb.XorOp([v, b.const(1, 1)], IntegerType(1))) for v in full_adder(b, *block.args)]
     block.add_ops([*b.ops, hw.OutputOp(inverted)])
     return hw.HWModuleOp(StringAttr(name), module_type, Region(block))
 
@@ -322,7 +424,11 @@ def _shared_module(name: str, plan: _LayerPlan, t: _SharedBus) -> hw.HWModuleOp:
     module_type, block = _module([("a", plan.act_bits * plan.fan_in)], ("t", t.width))
     b = _Builder()
     values = _shared_sums(b, plan.sums, _inputs(b, block.args[0], plan))
-    bus = b.concat([values[i] for i in reversed(t.offset)], t.width)
+    parts = [values[j] for j in t.offset]
+    if t.output_offset:
+        outputs = _shared_adders(b, plan, values)
+        parts += [outputs[k] for k in t.output_offset]
+    bus = b.concat(parts[::-1], t.width)
     block.add_ops([*b.ops, hw.OutputOp([bus])])
     return hw.HWModuleOp(StringAttr(name), module_type, Region(block))
 
@@ -338,7 +444,10 @@ def _neuron_module(name: str, plan: _LayerPlan, i: int, t: _SharedBus) -> hw.HWM
             return b.extract(block.args[0], signal * plan.act_bits, plan.act_bits)
         return b.extract(block.args[1], t.offset[signal], plan.sums.signals[signal].width)
 
-    q = _neuron(b, _Signals(b, plan.sums, read), plan, i)
+    def read_output(wire: int) -> SSAValue:
+        return b.extract(block.args[1], t.output_offset[wire], 1)
+
+    q = _neuron(b, _Signals(b, plan, read, read_output), plan, i)
     block.add_ops([*b.ops, hw.OutputOp([q])])
     return hw.HWModuleOp(StringAttr(name), module_type, Region(block))
 
@@ -349,29 +458,34 @@ def lower_parallel(
     hierarchy: Hierarchy = "neuron",
     share_levels: int | None = 2,
     adders: Adders = "tree",
+    share_adders: bool = False,
 ) -> ModuleOp:
     """Lower a quantized MLP to combinational `hw` modules. The top module is called `name`."""
     if hierarchy not in ("neuron", "flat"):
         raise ValueError(f"unknown hierarchy {hierarchy!r}")
     if adders not in ("tree", "cells", "word"):
         raise ValueError(f"unknown adders {adders!r}")
+    if share_adders and adders == "word":
+        raise ValueError('share_adders needs full adders to share: use adders="tree" or "cells"')
     x_width, y_width = port_widths(model)
     widths = model.accumulator_widths()
     module_type, block = _module([("x", x_width)], ("y", y_width))
     b = _Builder()
-    full_adder = full_adder_name(name)
-    children = [_full_adder_module(full_adder)] if adders == "cells" else []
+    cell = full_adder_name(name)
+    children = [_full_adder_module(cell)] if adders == "cells" else []
     bus = block.args[0]
     for k, layer in enumerate(model.layers):
         act_bits = model.layer_in_bits(k)
         sums = share(layer.weights, act_bits, share_levels)
-        plan = _LayerPlan(layer, sums, act_bits, widths[k], k == len(model.layers) - 1, adders, full_adder)
+        last = k == len(model.layers) - 1
+        plan = _LayerPlan(layer, sums, act_bits, widths[k], last, adders, cell, share_adders)
         if hierarchy == "flat":
             values = _shared_sums(b, sums, _inputs(b, bus, plan))
-            signals = _Signals(b, sums, values.__getitem__)  # read by every neuron of the layer
+            outputs = _shared_adders(b, plan, values) if share_adders else {}
+            signals = _Signals(b, plan, values.__getitem__, outputs.__getitem__)  # read by every neuron of the layer
             outs = [_neuron(b, signals, plan, i) for i in range(len(sums.rows))]
         else:
-            t = _SharedBus(sums)
+            t = _SharedBus(plan)
             ins = [("a", bus)]
             if t.width:
                 child = shared_module_name(name, k)

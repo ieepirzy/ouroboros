@@ -4,6 +4,7 @@ Needs circt-opt and iverilog on PATH (the pinned toolchain in flake.nix); skippe
 """
 
 import shutil
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -21,26 +22,37 @@ needs_tools = pytest.mark.skipif(
 
 
 HIERARCHIES = ["neuron", "flat"]
-# How a layer may be laid out: (hierarchy, share_levels, adders). The first is the default.
+# How a layer may be laid out: (hierarchy, share_levels, adders, share_adders). The first is the default.
 LAYOUTS = [
-    ("neuron", 2, "tree"),
-    ("neuron", None, "tree"),
-    ("neuron", 0, "tree"),
-    ("neuron", None, "word"),
-    ("neuron", 0, "word"),
-    ("flat", 2, "tree"),
-    ("neuron", 2, "cells"),
-    ("neuron", 0, "cells"),
-    ("flat", 2, "cells"),
-    ("flat", 0, "word"),
+    ("neuron", 2, "tree", False),
+    ("neuron", None, "tree", False),
+    ("neuron", 1, "tree", True),
+    ("neuron", 0, "tree", False),
+    ("neuron", None, "word", False),
+    ("neuron", 0, "word", False),
+    ("flat", 2, "tree", False),
+    ("neuron", 2, "cells", False),
+    ("neuron", 0, "cells", False),
+    ("neuron", 0, "tree", True),
+    ("neuron", 1, "cells", True),
+    ("flat", 1, "tree", True),
+    ("neuron", 0, "cells", True),
+    ("flat", 0, "cells", True),
+    ("flat", 2, "cells", False),
+    ("flat", 0, "word", False),
 ]
 every_layout = pytest.mark.parametrize("layout", LAYOUTS, ids=lambda x: "-".join(str(part) for part in x))
 
 
+def lower(model, layout):
+    hierarchy, share_levels, adders, share_adders = layout
+    return lower_parallel(
+        model, hierarchy=hierarchy, share_levels=share_levels, adders=adders, share_adders=share_adders
+    )
+
+
 def run(model, inputs, tmp_path, expected=None, layout=LAYOUTS[0]):
-    hierarchy, share_levels, adders = layout
-    module = lower_parallel(model, hierarchy=hierarchy, share_levels=share_levels, adders=adders)
-    sv = export_systemverilog(module, tmp_path, "dut")
+    sv = export_systemverilog(lower(model, layout), tmp_path, "dut")
     expected = model.forward(inputs) if expected is None else expected
     return simulate_combinational(sv, "mlp", inputs, model.in_bits, expected, model.accumulator_widths()[-1])
 
@@ -50,7 +62,7 @@ def model_of(layers, in_bits):
 
 
 @needs_tools
-@pytest.mark.parametrize("layout", LAYOUTS[:2] + LAYOUTS[-2:], ids=str)
+@pytest.mark.parametrize("layout", LAYOUTS[:3] + LAYOUTS[-2:], ids=str)
 @pytest.mark.parametrize("name", ["digits_w4a4.json", "digits_w8a8.json"])
 def test_digit_classifier_is_bit_exact(name, layout, tmp_path):
     # The simulator takes most of this file's time here; the smaller models below cover every layout.
@@ -135,6 +147,58 @@ def test_every_input_of_a_small_model(layout, tmp_path):
     assert (result.vectors, result.mismatches) == (4096, 0)
 
 
+def ternary_on_one_bit(seed=0, sizes=(40, 24, 10)):
+    """Weights -1, 0 and 1 on one-bit activations throughout: where full adders are worth sharing."""
+    rng = np.random.default_rng(seed)
+    layers = []
+    for fan_in, neurons in pairwise(sizes):
+        weights = rng.choice([-1, 0, 1], p=[0.3, 0.4, 0.3], size=(neurons, fan_in))
+        last = neurons == sizes[-1]
+        layers.append(Layer(weights, rng.integers(-3, 4, size=neurons), 2, 0 if last else 1, 0 if last else 1))
+    return model_of(layers, 1)
+
+
+@needs_tools
+@pytest.mark.parametrize("layout", [layout for layout in LAYOUTS if layout[3]], ids=str)
+def test_ternary_weights_on_one_bit_are_bit_exact_with_shared_full_adders(layout, tmp_path):
+    model = ternary_on_one_bit()
+    inputs = np.random.default_rng(1).integers(0, 2, size=(500, 40))
+    inputs[0], inputs[1] = 0, 1
+    result = run(model, inputs, tmp_path, layout=layout)
+    assert (result.vectors, result.mismatches) == (500, 0)
+
+
+def full_adders(module):
+    return sum(op.name == "hw.instance" and op.module_name.root_reference.data == "mlp_fa" for op in module.walk())
+
+
+def test_shared_full_adders_are_built_once():
+    model = ternary_on_one_bit(sizes=(32, 64))
+    before, after = (
+        lower_parallel(model, share_levels=0, adders="cells", share_adders=shared) for shared in (False, True)
+    )
+    assert full_adders(after) < 0.75 * full_adders(before)
+    names = [op.sym_name.data for op in after.ops]
+    assert names == ["mlp_fa", "mlp_l0_shared", *(f"mlp_l0_n{i}" for i in range(64)), "mlp"]
+    # A full adder takes its bits all straight or all inverted, whichever fits at least two of them. So at most one
+    # needs an inverter, and no wire needs two.
+    ops = list(after.ops.first.next_op.walk())
+    inverted = [op.operands[0] for op in ops if op.name == "comb.xor"]
+    assert 0 < len(inverted) == len(set(inverted))
+    for op in ops:
+        if op.name == "hw.instance":
+            assert sum(operand.owner.name == "comb.xor" for operand in op.operands) <= 1
+
+
+@needs_tools
+def test_no_line_outgrows_the_simulators_buffer(tmp_path):
+    # Icarus gives up on a line of more than 16 kB. The comments CIRCT adds by default get that long here.
+    weights = np.random.default_rng(0).integers(-8, 8, size=(16, 64))
+    model = model_of([Layer(weights, np.zeros(16, dtype=int), 4)], 4)
+    sv = export_systemverilog(lower_parallel(model, hierarchy="flat"), tmp_path, "dut")
+    assert max(map(len, sv.read_text().splitlines())) < 2000
+
+
 @needs_tools
 def test_a_wrong_expectation_is_caught(tmp_path):
     """The comparison can fail: hardware built from one model must not match another's outputs."""
@@ -170,6 +234,8 @@ def test_unknown_options_are_refused():
         lower_parallel(model, hierarchy="layer")
     with pytest.raises(ValueError, match="adders"):
         lower_parallel(model, adders="ripple")
+    with pytest.raises(ValueError, match="share_adders"):
+        lower_parallel(model, adders="word", share_adders=True)
 
 
 def test_the_tree_spends_at_most_one_full_adder_per_bit_added():
@@ -195,7 +261,7 @@ def test_inverting_full_adders_need_few_inverters():
         full_adder, *rest = lower_parallel(model, share_levels=0, adders="cells").ops
         assert full_adder.sym_name.data == "mlp_fa"
         ops = [op for module in rest for op in module.walk()]
-        instances = sum(op.name == "hw.instance" and op.module_name.root_reference.data == "mlp_fa" for op in ops)
+        instances = sum(map(full_adders, rest))
         assert 0.5 * unshared(weights, 4).adder_bits() < instances < unshared(weights, 4).adder_bits()
         inverters.append(sum(op.name == "comb.xor" and len(op.operands) == 2 for op in ops))
         columns = 4 * model.accumulator_widths()[-1]
@@ -205,9 +271,8 @@ def test_inverting_full_adders_need_few_inverters():
 
 @every_layout
 def test_generated_hardware_has_no_multipliers(layout):
-    hierarchy, share_levels, adders = layout
     model = QuantizedMLP.from_json((MODELS / "digits_w8a8.json").read_text())
-    text = print_mlir(lower_parallel(model, hierarchy=hierarchy, share_levels=share_levels, adders=adders))
+    text = print_mlir(lower(model, layout))
     assert "comb.mul" not in text
     assert "comb.add" in text
 

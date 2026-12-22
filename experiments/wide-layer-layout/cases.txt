@@ -15,3 +15,9 @@
 --bits 4 --neurons 256 --share-levels 2 --utilization 70 --period-ns 1.7 --max-layer M9
 --bits 1 --neurons 64 --inputs 128 --share-levels 0 --utilization 88 --period-ns 0.8
 --bits 1 --neurons 64 --inputs 64 --share-levels 0 --utilization 88 --period-ns 0.8 --weights int4
+--bits 1 --neurons 128 --inputs 64 --share-levels 0 --utilization 88 --period-ns 0.8
+--bits 1 --neurons 64 --inputs 128 --share-levels 0 --share-adders --utilization 85 --period-ns 1.2
+--bits 1 --neurons 128 --inputs 64 --share-levels 0 --share-adders --utilization 85 --period-ns 1.2
+--bits 1 --neurons 128 --inputs 128 --share-levels 0 --share-adders --utilization 82 --period-ns 1.3
+--bits 1 --neurons 256 --inputs 64 --share-levels 0 --share-adders --utilization 78 --period-ns 1.4
+--bits 1 --neurons 64 --inputs 64 --share-levels 0 --share-adders --utilization 84 --period-ns 1.2 --weights int4

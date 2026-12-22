@@ -57,6 +57,7 @@ def main() -> None:
     p.add_argument("--inputs", type=int, default=32)
     p.add_argument("--neurons", type=int, default=64)
     p.add_argument("--share-levels", type=int, default=2)
+    p.add_argument("--share-adders", action="store_true", help="share full adders too: sums of three bits")
     p.add_argument("--adders", choices=["tree", "cells"], default="cells")
     p.add_argument("--utilization", type=float, default=70, help="cell area after synthesis over core area, percent")
     p.add_argument("--period-ns", type=float, default=1.0, help="timing target")
@@ -66,6 +67,8 @@ def main() -> None:
     p.add_argument("--out", type=Path, default=HERE / "out")
     a = p.parse_args()
     tag = f"{a.weights}_b{a.bits}_{a.inputs}x{a.neurons}_s{a.share_levels}_u{a.utilization:g}"
+    if a.share_adders:
+        tag += "_t"
     if a.adders != "cells":
         tag += f"_{a.adders}"
     if a.max_layer != "M7":
@@ -75,7 +78,10 @@ def main() -> None:
 
     w = weights(a.weights, a.neurons, a.inputs)
     model = QuantizedMLP(a.bits, (Layer(w, np.zeros(a.neurons, dtype=int), 4),))
-    sv = export_systemverilog(lower_parallel(model, share_levels=a.share_levels, adders=a.adders), out, "layer")
+    module = lower_parallel(model, share_levels=a.share_levels, adders=a.adders, share_adders=a.share_adders)
+    cells = [op.module_name.root_reference.data for op in module.walk() if op.name == "hw.instance"]
+    full_adders = cells.count("mlp_fa")  # zero for --adders tree, which writes them out as gates
+    sv = export_systemverilog(module, out, "layer")
     x = np.random.default_rng(2).integers(0, 1 << a.bits, size=(200, a.inputs))
     check = simulate_combinational(sv, "mlp", x, a.bits, model.forward(x), model.accumulator_widths()[-1])
     if check.mismatches:
@@ -105,6 +111,7 @@ def main() -> None:
         "bits": a.bits,
         "weights": w.size,
         "adder_bits": share(w, a.bits, a.share_levels).adder_bits(),
+        "full_adders": full_adders,
         "exit": code,
         **{k: float(v) for _, k, v in (line.split() for line in text.splitlines() if line.startswith("RESULT "))},
     }

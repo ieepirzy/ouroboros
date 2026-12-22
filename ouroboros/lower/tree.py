@@ -7,7 +7,7 @@ rows left go through one ordinary adder.
 Two things keep the tree small:
 
 - **Nothing is sign-extended.** A bit `d` that counts as `-2**c` is the same as `(1 - d) * 2**c - 2**c`,
-  so it goes in inverted and `-2**c` joins the constant.
+  so it goes in inverted and the caller takes `2**c` off the constant.
 - **There is one constant per sum.** Those corrections, the bias and the rounding offset are all known at
   compile time, so they are added up here and enter the tree as a single number.
 
@@ -33,6 +33,14 @@ Heap = list[tuple[int, int, SSAValue]]
 Cell = Callable[[SSAValue, SSAValue, SSAValue], tuple[SSAValue, SSAValue]]
 
 
+def full_adder(builder, x: SSAValue, y: SSAValue, z: SSAValue) -> tuple[SSAValue, SSAValue]:
+    """(carry, sum) of three bits. x and y pass through two gate levels, z through one."""
+    half = builder.emit(XorOp([x, y], BIT))
+    total = builder.emit(XorOp([half, z], BIT))
+    carry = builder.emit(OrOp([builder.emit(AndOp([x, y], BIT)), builder.emit(AndOp([half, z], BIT))], BIT))
+    return carry, total
+
+
 class Columns:
     """Bits waiting to be summed, modulo 2**width, together with `constant`.
 
@@ -47,18 +55,11 @@ class Columns:
         self.columns: list[tuple[Heap, Heap]] = [([], []) for _ in range(width)]
         self.count = 0
 
-    def add_bit(self, bit: SSAValue, column: int, negative: bool, ready: int = 0) -> None:
-        """Add `bit * 2**column`, or subtract it."""
-        if column >= self.width:
-            return  # a multiple of 2**width
-        if negative:
-            self.constant -= 1 << column
-        self._push(column, ready, bit, inverted=negative)
-
-    def _push(self, column: int, ready: int, wire: SSAValue, inverted: bool = False) -> None:
+    def add_bit(self, wire: SSAValue, column: int, inverted: bool = False, ready: int = 0) -> None:
+        """Add the bit on `wire`, or its inverse, times `2**column`."""
         if inverted and self.cell is None:
             wire, inverted = self._not(wire), False
-        if column < self.width:
+        if column < self.width:  # anything beyond is a multiple of 2**width
             heapq.heappush(self.columns[column][inverted], (ready, self.count, wire))
             self.count += 1
 
@@ -85,8 +86,8 @@ class Columns:
         (_, _, x), (ready, _, y), (latest, _, z) = (heapq.heappop(column[kind]) for _ in range(3))
         carry, total = self.cell(x, y, z)
         ready = max(ready + 1, latest) + 1
-        self._push(c, ready, total, inverted=not kind)
-        self._push(c + 1, ready, carry, inverted=not kind)
+        self.add_bit(total, c, not kind, ready)
+        self.add_bit(carry, c + 1, not kind, ready)
 
     def sum(self) -> SSAValue:
         """The total as a `width`-bit two's-complement word."""
@@ -105,14 +106,12 @@ class Columns:
                     one = False
                     total = b.emit(XorOp([x, y, b.const(1, 1)], BIT))
                     carry = b.emit(OrOp([x, y], BIT))
-                else:  # z arrives last, and passes through one gate level where x and y pass through two
+                else:  # z arrives last, and has the shorter way through
                     latest, z = self._pop(column)
                     ready = max(ready + 1, latest)
-                    half = b.emit(XorOp([x, y], BIT))
-                    total = b.emit(XorOp([half, z], BIT))
-                    carry = b.emit(OrOp([b.emit(AndOp([x, y], BIT)), b.emit(AndOp([half, z], BIT))], BIT))
-                self._push(c, ready + 1, total)
-                self._push(c + 1, ready + 1, carry)
+                    carry, total = full_adder(b, x, y, z)
+                self.add_bit(total, c, ready=ready + 1)
+                self.add_bit(carry, c + 1, ready=ready + 1)
             left = [self._pop(column)[1] for _ in range(len(column[0]) + len(column[1]))]
             left += [b.const(1, 1)] if one else []
             for row in rows:

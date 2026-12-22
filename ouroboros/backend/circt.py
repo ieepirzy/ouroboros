@@ -32,7 +32,10 @@ def export_systemverilog(module: ModuleOp, out_dir: Path, stem: str) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     mlir, sv = out_dir / f"{stem}.mlir", out_dir / f"{stem}.sv"
     mlir.write_text(print_mlir(module))
-    cmd = [require("circt-opt"), str(mlir), "--lower-seq-to-sv", "--export-verilog", "-o", "/dev/null"]
+    # Without this, every line ends in a comment naming the MLIR lines it came from. In a large module one such
+    # comment can outgrow the 16 kB line buffer of Icarus Verilog.
+    style = "--test-apply-lowering-options=options=locationInfoStyle=none"
+    cmd = [require("circt-opt"), str(mlir), "--lower-seq-to-sv", style, "--export-verilog", "-o", "/dev/null"]
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"circt-opt failed on {mlir}:\n{result.stderr[:2000]}")

@@ -36,15 +36,21 @@ def main() -> None:
             help="lay out each neuron's sum as full adders (cells: as instances of an inverting full-adder cell), "
             "or leave a wide addition to the synthesis tool",
         )
+        cmd.add_argument(
+            "--share-adders",
+            action="store_true",
+            help="build full adders that several neurons need once; worth it on one-bit activations",
+        )
     args = parser.parse_args()
 
     model = QuantizedMLP.from_json(args.model.read_text())
     if args.command == "cost":
-        print(format_table(*measure(model, args.out, args.model.stem, args.name, args.share_levels, args.adders)))
+        options = (args.name, args.share_levels, args.adders, args.share_adders)
+        print(format_table(*measure(model, args.out, args.model.stem, *options)))
         print("Pre-layout: NAND, NOR and NOT gates only, 4 or 2 transistors each, wiring not counted.")
         return
     hierarchy = "flat" if args.flat else "neuron"
-    module = lower_parallel(model, args.name, hierarchy, args.share_levels, args.adders)
+    module = lower_parallel(model, args.name, hierarchy, args.share_levels, args.adders, args.share_adders)
     sv = export_systemverilog(module, args.out, args.model.stem)
     x_width, y_width = port_widths(model)
     weights = sum(layer.weights.size for layer in model.layers)
