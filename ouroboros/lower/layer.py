@@ -4,12 +4,12 @@ A lowering decides what one neuron is (parallel.py, serial.py). `lower_layer` pu
 in one module each or all in one.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property, partial
 from typing import Literal
 
-from xdsl.dialects import comb, hw
+from xdsl.dialects import comb, hw, seq
 from xdsl.dialects.builtin import ArrayAttr, IntegerAttr, IntegerType, StringAttr, SymbolRefAttr
 from xdsl.ir import Attribute, Block, Operation, Region, SSAValue
 
@@ -58,6 +58,16 @@ class Builder:
     def concat(self, parts: list[SSAValue], width: int) -> SSAValue:
         return parts[0] if len(parts) == 1 else self.emit(comb.ConcatOp(parts, IntegerType(width)))
 
+    def resize(self, value: SSAValue, width: int, to: int) -> SSAValue:
+        """A two's-complement value of `width` bits in `to` bits: its sign repeated, or its top cut off."""
+        if to <= width:
+            return value if to == width else self.extract(value, 0, to)
+        return self.concat([self.extract(value, width - 1, 1)] * (to - width) + [value], to)
+
+    def shift_in(self, value: SSAValue, width: int, bit: SSAValue) -> SSAValue:
+        """`value` shifted down by one, with `bit` on top."""
+        return self.concat([bit, self.extract(value, 1, width - 1)], width) if width > 1 else bit
+
     def add(self, terms: list[SSAValue], width: int) -> SSAValue:
         return terms[0] if len(terms) == 1 else self.emit(comb.AddOp(terms, IntegerType(width)))
 
@@ -67,6 +77,12 @@ class Builder:
         inst = hw.InstanceOp("fa", SymbolRefAttr(module), inputs, outputs)
         self.ops.append(inst)
         return inst.outputs[0], inst.outputs[1]
+
+    def register(self, clock: SSAValue, width: int) -> seq.CompRegOp:
+        """A register without a reset. What it stores may depend on it, so set `operands[0]` later."""
+        register = seq.CompRegOp(self.const(0, width), clock)
+        self.ops.append(register)
+        return register
 
     def pack(self, values: list[SSAValue], each: int) -> SSAValue:
         """One bus with values[i] at bits [i*each +: each]."""
@@ -234,13 +250,20 @@ def word_sum(b: Builder, signals: Signals, plan: LayerPlan, i: int) -> SSAValue:
     return b.emit(comb.SubOp(pos, b.add(minus, width), IntegerType(width))) if minus else pos
 
 
-def tree_sum(b: Builder, signals: Signals, plan: LayerPlan, i: int) -> SSAValue:
-    """Neuron i's sum as an explicit adder tree. Exact modulo 2**width, like `word_sum`."""
+def tree_sum(
+    b: Builder, signals: Signals, plan: LayerPlan, i: int, more: Sequence[tuple[SSAValue, bool]] = ()
+) -> SSAValue:
+    """Neuron i's sum as an explicit adder tree. Exact modulo 2**width, like `word_sum`.
+
+    `more` is one more number to add, from its lowest bit up: each bit and whether to take its inverse.
+    """
     bits = plan.bits
     cell = partial(b.full_adder_cell, plan.cell) if plan.adders == "cells" else None
     columns = Columns(b, plan.widths[i], bits.constants[i], cell)
     for wire, column, inverted in bits.rows[i]:
         columns.add_bit(signals.wire(wire), column, inverted != bits.inverted[wire], bits.ready[wire])
+    for column, (bit, inverted) in enumerate(more):
+        columns.add_bit(bit, column, inverted)
     return columns.sum()
 
 
