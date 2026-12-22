@@ -4,47 +4,43 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-e8a45c"></a>
-  <img alt="Status: design phase" src="https://img.shields.io/badge/status-design%20phase-8b949e">
-  <a href="ROADMAP.md"><img alt="Roadmap" src="https://img.shields.io/badge/roadmap-phase%200-3a4b5c"></a>
+  <img alt="Status: experimental compiler" src="https://img.shields.io/badge/status-experimental%20compiler-24796b">
+  <a href="ROADMAP.md"><img alt="Roadmap" src="https://img.shields.io/badge/roadmap-phase%20I-3a4b5c"></a>
 </p>
 
-**ouroboros** is an open-source compiler that turns a trained neural network, with its weights frozen, into hardware built specifically for that one model. You feed it a checkpoint. It gives you synthesizable RTL, a verification suite and, eventually, a layout ready for fabrication, with the weights built into the circuit itself.
+**ouroboros** is an open-source compiler that turns a quantized neural network into synthesizable SystemVerilog. The weights become part of the circuit. Change the weights and you generate a different circuit.
 
-> [!NOTE]
-> **Status: design phase.** No working compiler yet. This repository currently holds the design, the requirements and the roadmap. The first milestone, a tiny MLP compiled end to end and verified bit-exact, is described in [ROADMAP.md](ROADMAP.md).
+## What works today
 
-## Why
+The compiler takes a fixed-weight multilayer perceptron (MLP) in the project's JSON format and generates a fully parallel circuit through xDSL and CIRCT. The included 4-bit and 8-bit digit classifiers each have **1,184 weights** across two layers (64 → 16 → 10).
 
-Most of the AI compute people pay for is **inference**, and inference runs on **fixed weights**. Deployed models don't learn online. Yet they run on GPUs and accelerators that are built to be general: able to run any model, any architecture, any weights loaded at runtime. That generality costs silicon area, power and, above all, data movement: every generated token streams the whole model's weights from off-chip memory to the compute units.
+The [test suite](tests/) simulates the generated RTL with Icarus Verilog and compares its outputs bit for bit with the [Python reference model](docs/numerics.md). Each classifier is checked on 1,042 inputs, including all 540 held-out images.
 
-If the weights never change, most of that is unnecessary. A multiply by a known constant isn't a general multiplier. It's a few shifts and adds. A zero weight isn't a computation at all. Weights can sit right next to the logic that uses them, so they never have to be fetched. Commercial work on model-specific silicon has shown order-of-magnitude gains in speed and efficiency with this approach. The tools for doing it are proprietary.
+[Phase I](ROADMAP.md) continues with physical design. Simulation establishes agreement on the tested inputs. Area, latency and energy gains still need to be measured against a conventional baseline.
 
-ouroboros is meant to be the **open** version: a compiler anyone can read, run, extend and benchmark. The long-term optimization target is **useful intelligence per joule and per euro**, not raw arithmetic throughput.
+## Why hardwire a model?
 
-There's also a sovereignty argument. A model compiled into your own silicon is inference capacity no one can revoke, reprice or change underneath you.
+A programmable accelerator can load a new set of weights for each model. When the same model runs repeatedly, what could we save by building those weights into the hardware?
 
-## How
+**Taalas has demonstrated the feasibility of model-specific inference in silicon.** For Llama 3.1 8B on its HC1 chip, [Taalas reported](https://taalas.com/the-path-to-ubiquitous-ai/) **17,000 tokens per second per user**, nearly 10× the fastest comparison in its launch benchmark. Taalas also reported some quality loss from using a mix of 3-bit and 6-bit weights. Those figures describe HC1. Ouroboros explores a different implementation and has no silicon speed measurements yet.
+
+Our goal is to make the tradeoffs reproducible with open tools. For ultra-low-latency sensing, the first question is how quickly a circuit can turn a sample into a decision. At the other extreme, [scaling toward a trillion parameters](docs/related-work.md) raises questions about how much logic, storage and wiring can fit on a chip.
+
+## How it works
+
+The compiler knows every coefficient before it emits hardware. For example, a neuron that needs `7 × x` can compute `(x << 3) - x` with sufficient intermediate precision. A zero weight contributes no logic. Neurons in the same layer can reuse shifted copies of an input.
 
 ```mermaid
-flowchart LR
-    A["Checkpoint<br/><sub>ONNX · SafeTensors</sub>"] --> B["Model IR<br/><sub>graph · weights · shapes</sub>"]
-    B --> C["Graph optimization<br/><sub>quantize · fuse · fold</sub>"]
-    C --> D["Hardware IR<br/><sub>tiles · ROM · dataflow</sub>"]
-    D --> E["Design-space search<br/><sub>area · power · timing · quality</sub>"]
-    E --> F["RTL<br/><sub>SystemVerilog · testbenches</sub>"]
-    F --> G["Synthesis + physical design<br/><sub>Yosys · OpenROAD · LibreLane</sub>"]
-    G --> H["Artifacts<br/><sub>GDSII · reports · test suite</sub>"]
+flowchart TD
+    A["Quantized MLP in JSON"] --> B["Lower fixed weights to shifts, adds and subtracts"]
+    B --> C["CIRCT emits SystemVerilog"]
+    C --> D["Icarus Verilog simulation"]
+    A --> E["Python reference model"]
+    D --> F["Compare output bits"]
+    E --> F
 ```
 
-What separates it from a generic accelerator generator is that **the compiler exploits the fact that the weights are constants**:
-
-- **Constant-coefficient arithmetic.** Multiplications by known weights become shift-and-add networks, with partial products shared across a row.
-- **Zero-weight elimination.** Pruned or quantized-to-zero weights produce no hardware.
-- **Weights as storage next to compute.** For larger layers, weights live in mask ROM placed right beside the multipliers that use them, with no memory bus.
-- **A spatial ↔ temporal dial.** Each layer can be fully unrolled (fast, large) or time-multiplexed over shared units (small, slower). The compiler searches this space per layer.
-- **Hardwire the weights, keep the glue programmable.** Nearly all fixed weights sit in linear operations. Norms, activations and attention are small in compute and can run on a small programmable unit. That keeps the compiler open to new architectures.
-
-Correctness comes first. Every stage is checked bit-exact against an executable golden model that defines the numerics. See [docs/verification.md](docs/verification.md).
+The [architecture](docs/architecture.md) describes future options for larger models, including storing weights near arithmetic units and sharing those units across multiple operations.
 
 ## Scope
 
@@ -83,7 +79,7 @@ pytest -q                        # includes bit-exact simulation of the generate
 
 Contributions are welcome, especially from people with backgrounds in compilers, digital design, EDA, numerics or device physics. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The short version: **verification decides whether a change is done.** A pass that isn't checked against the golden model isn't finished.
 
-Good first areas, once code exists: new ops for the library, verification tooling, cost models calibrated against real place-and-route runs.
+Good first areas include new ops for the library, verification tooling and cost models calibrated against real place-and-route runs.
 
 ## License
 
