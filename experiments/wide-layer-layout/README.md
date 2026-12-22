@@ -26,7 +26,7 @@ Add `--serial` for whole bit-serial neurons (`--bits` is then the number of cloc
 
 A block is a few dozen inputs read by many neurons. A real layer is that block repeated along its inputs, so the block's outputs are partial sums. Weights are random: ternary with 40% zeros, or 4-bit Gaussian. The compiler lowers the block with `adders="cells"`, Yosys maps it to ASAP7 (a predictive 7 nm library) and OpenROAD places and routes it on metal layers M2 to M7. The hardware is checked against the golden model before mapping, on 200 random inputs. `power.py` checks the placed gates again, on 100 (10 for bit-serial blocks).
 
-"Fits" means that global routing ends with no overflow. "Fill" is the cell area after synthesis over the area of the block.
+"Fits" means that global routing ends with no overflow. Detailed routing is stricter, and only a few blocks went through it (see [Limits](#limits)). "Fill" is the cell area after synthesis over the area of the block.
 
 ## Do wires kill sharing?
 
@@ -137,7 +137,17 @@ Shared sums of two save nothing on one-bit activations, because two bits add up 
 
 ## Limits
 
-- **Most rows stop at global routing.** Three blocks went through detailed routing and finished with zero rule violations. Two are 32 inputs × 64 neurons at 85% fill (`--adders tree --stop detailed`): one bit without sharing, and four bits with it, 0.3% and 8% slower than the global route predicted. The third is one bit without sharing, 64 × 128 at 88% fill, 5% slower. The densest shared blocks and the bit-serial ones are not confirmed that way yet.
+- **Most rows stop at global routing, and the densest shared blocks do not survive the step after it.** Detailed routing draws every wire and checks it against the design rules:
+
+  | Block | Fill | Rule violations left | Slower than its global route |
+  |---|---|---|---|
+  | 1 bit, 32 × 64, no sharing | 85% | 0 | 0.3% |
+  | 1 bit, 64 × 128, no sharing | 88% | 0 | 5% |
+  | 4 bits, 32 × 64, shared sums | 85% | 0 | 8% |
+  | 4 bits, 32 × 128, shared sums | 85% | **71** | 10% |
+  | 1 bit, 64 × 128, shared full adders | 85% | **105** | 9% |
+
+  The last two stopped after 20 passes, with the count still falling. Of these, 36 and 32 are on M1, and every one of them is between the two outputs of one full adder, whose pins sit side by side. The rest are crowded spots on M2 to M4. So 0.434 and 0.111 µm² per weight are what global routing allows. A clean block needs somewhat more room, and we have not measured how much. The bit-serial blocks have not been through this step yet.
 - Random weights, not trained ones. The 40% zeros are an assumption.
 - ASAP7 is a predictive academic library. No foundry process has these exact numbers.
 - Only the bit-serial blocks have registers. In the others, delays of 0.9 to 1.7 ns are for the whole tree in one clock.
