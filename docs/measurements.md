@@ -4,6 +4,29 @@ Figures the compiler has produced so far, with the command that reproduces each.
 
 Everything on this page is **pre-layout**: gate counts and logic depth from synthesis, with no wiring. Phase I's real figures are area and timing after place and route ([ROADMAP.md](../ROADMAP.md)). Treat these as a first look, not a result.
 
+## 2026-12-22: bit-serial
+
+```sh
+nix develop
+python -m ouroboros cost models/digits_w4a4.json --out build --serial --share-adders
+```
+
+The same two models on another schedule: one bit of every activation per clock (`--serial`, [ouroboros/lower/serial.py](../ouroboros/lower/serial.py)). These counts include every register, at 24 transistors a bit: each neuron's running total and its output. Left out are the clock tree and the 8 or 12 registers that time the layers.
+
+| Model | Schedule | Transistors | Per weight | Registers | Depth of one clock | Clocks per image |
+|---|---|---|---|---|---|---|
+| 4-bit | parallel (default) | 181,470 | 153 | 0 | 106 | 1 |
+| 4-bit | bit-serial | 68,914 | 58 | 265 | 37 | 5 |
+| 4-bit | **bit-serial, shared full adders** | **56,890** | **48** | 265 | 42 | 5 |
+| 8-bit | parallel (default) | 473,094 | 400 | 0 | 143 | 1 |
+| 8-bit | bit-serial | 156,928 | 133 | 478 | 46 | 8 |
+| 8-bit | **bit-serial, shared full adders** | **128,898** | **109** | 478 | 51 | 8 |
+
+- **Bit-serial takes 3.2× fewer transistors for the 4-bit model and 3.7× fewer for the 8-bit one.** Shared full adders are worth 17 to 18% of that design, since one bit at a time leaves shared sums of two nothing to save.
+- **It is slower, but by less than it is smaller.** Counted in gates, an image takes 5 × 42 = 210 instead of 106, or 8 × 51 = 408 instead of 143. A register's own delay is not in that, and it counts against bit-serial.
+- **Registers are 11% and 9% of the transistors.** They belong to a neuron, not to a weight, so wider neurons pay less for them: [experiments/wide-layer-layout](../experiments/wide-layer-layout/README.md#a-whole-bit-serial-neuron).
+- Bit-exact against the golden model on the 540 held-out images, simulated clock by clock with images streamed back to back.
+
 ## 2026-12-22: shared full adders
 
 ```sh

@@ -75,10 +75,24 @@ Accuracy on 540 held-out images (`QUA-01`):
 
 The 4-bit model loses six points. That is the quantizer, which in version 0 is deliberately naive: one scale per layer and no retraining. Closing the gap is Phase I work (`CMP-05`) and does not change this specification.
 
+## Bit-serial evaluation
+
+It gives the same integers, so it needs no new numerics, only a schedule. With `x[t]` for bit `t` of every input, `W @ x` is the sum over `t` of `2^t * (W @ x[t])`. [ouroboros/lower/serial.py](../ouroboros/lower/serial.py) takes the lowest bit first:
+
+```
+total = bias + rounding offset
+for t in 0 .. B-1:
+    sum   = total + W @ x[t]
+    bit t of the accumulator = sum mod 2
+    total = floor(sum / 2)
+accumulator = 2^B * total + its low B bits
+```
+
+Nothing is rounded away. The halving moves a bit that can no longer change out of the way.
+
 ## Not in version 0
 
 - Signed activations, and therefore rounding of negative values.
 - Any operation other than a linear layer and ReLU.
 - Approximations of nonlinear functions (`NUM-04`, Phase II).
-- Bit-serial evaluation. It must produce the same integers, so it needs no new numerics, only a schedule.
 - Values wider than 62 bits. The golden model holds values in 64-bit integers and refuses anything wider.

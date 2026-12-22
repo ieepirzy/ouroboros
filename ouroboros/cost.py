@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ouroboros.backend import ModuleCost, export_systemverilog, synthesize
 from ouroboros.golden import QuantizedMLP
-from ouroboros.lower import Adders, lower_parallel, neuron_module_name, shared_module_name
+from ouroboros.lower import Adders, lower_parallel, lower_serial, neuron_module_name, shared_module_name
 
 
 @dataclass(frozen=True)
@@ -17,10 +17,14 @@ class LayerCost:
     transistors: int
     shared: int  # transistors, of those above, in sums that several neurons read
     depth: int  # upper bound, in gates: the deepest neuron plus the deepest shared sum in front of it
+    registers: int = 0  # bits
 
 
 def layer_costs(model: QuantizedMLP, modules: dict[str, ModuleCost], name: str = "mlp") -> list[LayerCost]:
-    """Sum module costs by layer. The top module must hold no logic of its own."""
+    """Sum module costs by layer. The top module must hold no logic of its own.
+
+    A bit-serial top does hold one register per clock of its latency. They belong to no layer and are not counted.
+    """
     if modules[name].gates != 0:
         raise ValueError(f"top module {name} has logic of its own; was the design lowered with hierarchy='neuron'?")
     rows = []
@@ -36,6 +40,7 @@ def layer_costs(model: QuantizedMLP, modules: dict[str, ModuleCost], name: str =
                 transistors=shared.transistors + sum(m.transistors for m in neurons),
                 shared=shared.transistors,
                 depth=shared.depth + max(m.depth for m in neurons),
+                registers=sum(m.registers for m in neurons),
             )
         )
     return rows
@@ -49,14 +54,19 @@ def measure(
     share_levels: int | None = 2,
     adders: Adders = "tree",
     share_adders: bool = False,
+    serial: bool = False,
 ) -> tuple[list[LayerCost], int]:
-    """Lower `model` with one module per neuron and synthesize it.
+    """Lower `model` with one module per neuron and synthesize it. If `serial`, `share_levels` has no effect.
 
-    Returns the cost of each layer, and the longest path through the whole model in gates.
+    Returns the cost of each layer, and the longest path through the whole model in gates: from register to register
+    if there are any.
     """
     if adders == "cells":  # each module is counted without its instances, so this would miss every full adder
         raise ValueError('adders="cells" is for a cell library; gates are counted for "tree" and "word"')
-    module = lower_parallel(model, name, "neuron", share_levels, adders, share_adders)
+    if serial:
+        module = lower_serial(model, name, "neuron", adders, share_adders)
+    else:
+        module = lower_parallel(model, name, "neuron", share_levels, adders, share_adders)
     sv = export_systemverilog(module, out_dir, stem)
     modules, depth = synthesize(sv, name)
     return layer_costs(model, modules, name), depth
@@ -64,7 +74,18 @@ def measure(
 
 def format_table(rows: list[LayerCost], depth: int) -> str:
     """The table of `measure`'s result. Its last row has the depth measured through the whole model."""
-    head = ("layer", "neurons", "weights", "nonzero", "gates", "transistors", "shared", "per weight", "depth")
+    head = (
+        "layer",
+        "neurons",
+        "weights",
+        "nonzero",
+        "gates",
+        "registers",
+        "transistors",
+        "shared",
+        "per weight",
+        "depth",
+    )
     body = [
         (
             str(k),
@@ -72,6 +93,7 @@ def format_table(rows: list[LayerCost], depth: int) -> str:
             r.weights,
             r.nonzero,
             r.gates,
+            r.registers,
             r.transistors,
             r.shared,
             f"{r.transistors / r.weights:.0f}",
@@ -87,6 +109,7 @@ def format_table(rows: list[LayerCost], depth: int) -> str:
             weights,
             sum(r.nonzero for r in rows),
             sum(r.gates for r in rows),
+            sum(r.registers for r in rows),
             transistors,
             sum(r.shared for r in rows),
             f"{transistors / weights:.0f}",

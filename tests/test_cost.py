@@ -9,7 +9,7 @@ import pytest
 from ouroboros.backend import ModuleCost, export_systemverilog, synthesize
 from ouroboros.cost import LayerCost, format_table, layer_costs, measure
 from ouroboros.golden import Layer, QuantizedMLP
-from ouroboros.lower import lower_parallel
+from ouroboros.lower import lower_parallel, lower_serial
 
 MODELS = Path(__file__).resolve().parent.parent / "models"
 needs_tools = pytest.mark.skipif(
@@ -74,6 +74,30 @@ def test_digit_classifier_cost_is_in_the_measured_range(share_levels, adders, tr
     assert measured == pytest.approx(depth, rel=0.1)
 
 
+@needs_tools
+def test_registers_are_counted_one_by_one(tmp_path):
+    # The sum of one clock is -5..11, so the halved total stays in -5..10: 5 bits. Three more bits have left it by
+    # the last of the four clocks. The top's own three registers, which time the layer, are in no layer's cost.
+    model = one_layer([[3, -5, 7, 1]])
+    sv = export_systemverilog(lower_serial(model), tmp_path, "dut")
+    modules, _ = synthesize(sv, "mlp")
+    assert (modules["mlp"].gates, modules["mlp"].registers, modules["mlp_l0_n0"].registers) == (0, 3, 8)
+    (row,) = layer_costs(model, modules)
+    assert row.registers == 8
+    gates_alone = row.transistors - 24 * row.registers
+    assert 2 * row.gates <= gates_alone <= 4 * row.gates
+
+
+@needs_tools
+def test_bit_serial_digit_classifier_cost_is_in_the_measured_range(tmp_path):
+    model = QuantizedMLP.from_json((MODELS / "digits_w4a4.json").read_text())
+    rows, depth = measure(model, tmp_path, "dut", share_adders=True, serial=True)
+    assert [r.registers for r in rows] == [177, 88]
+    # Measured 2026-12-22: under a third of the parallel design's 181,470 transistors.
+    assert sum(r.transistors for r in rows) == pytest.approx(56_890, rel=0.025)
+    assert depth == pytest.approx(42, rel=0.1)
+
+
 def test_full_adder_cells_are_not_counted_in_gates(tmp_path):
     with pytest.raises(ValueError, match="cells"):
         measure(one_layer([[1, 1]]), tmp_path, "dut", adders="cells")
@@ -87,6 +111,6 @@ def test_layer_costs_refuses_a_top_module_with_logic():
 
 
 def test_table_totals_add_up_and_depth_is_the_measured_one():
-    rows = [LayerCost(16, 1024, 770, 1000, 3600, 700, 60), LayerCost(10, 160, 142, 500, 1800, 200, 40)]
+    rows = [LayerCost(16, 1024, 770, 1000, 5400, 700, 60, 177), LayerCost(10, 160, 142, 500, 2600, 200, 40, 88)]
     lines = format_table(rows, 90).splitlines()
-    assert lines[-1].split() == ["all", "26", "1,184", "912", "1,500", "5,400", "900", "5", "90"]
+    assert lines[-1].split() == ["all", "26", "1,184", "912", "1,500", "265", "8,000", "900", "7", "90"]
