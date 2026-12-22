@@ -56,10 +56,11 @@ The [architecture](docs/architecture.md) describes future options for larger mod
 pip install -e ".[dev]"
 nix develop                      # circt-opt, iverilog, yosys at pinned versions
 python -m ouroboros compile models/digits_w4a4.json --out build
+python -m ouroboros cost models/digits_w4a4.json --out build
 pytest -q                        # includes bit-exact simulation of the generated hardware
 ```
 
-`compile` turns the quantized digit classifier into SystemVerilog with every weight as wiring and adders, and no multipliers. The tests simulate that hardware and compare it with the golden model on every held-out image.
+`compile` turns the quantized digit classifier into SystemVerilog with every weight as wiring and adders, and no multipliers, as one module per neuron. `cost` also synthesizes it and prints gates, transistors and logic depth for each layer. The tests simulate that hardware and compare it with the golden model on every held-out image.
 
 ## Documentation
 
@@ -67,6 +68,7 @@ pytest -q                        # includes bit-exact simulation of the generate
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | A one-page map of the stack, IR layers, the op / state / control abstractions, mapping strategy, backends |
 | [docs/numerics.md](docs/numerics.md) | What the hardware computes, bit for bit: formats, rounding, saturation, accumulator widths |
+| [docs/measurements.md](docs/measurements.md) | Figures the compiler has produced so far, and how to reproduce them |
 | [docs/primer.md](docs/primer.md) | Background: what IRs, MLIR, CIRCT, xDSL and SystemVerilog are |
 | [docs/adr/](docs/adr/) | Decision records |
 | [docs/related-work.md](docs/related-work.md) | Taalas, Ankhdjet and others: what they did, what to reuse, and the arithmetic for 500–1000B models |

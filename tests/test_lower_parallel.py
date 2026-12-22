@@ -20,8 +20,11 @@ needs_tools = pytest.mark.skipif(
 )
 
 
-def run(model, inputs, tmp_path, expected=None):
-    sv = export_systemverilog(lower_parallel(model), tmp_path, "dut")
+HIERARCHIES = ["neuron", "flat"]
+
+
+def run(model, inputs, tmp_path, expected=None, hierarchy="neuron"):
+    sv = export_systemverilog(lower_parallel(model, hierarchy=hierarchy), tmp_path, "dut")
     expected = model.forward(inputs) if expected is None else expected
     return simulate_combinational(sv, "mlp", inputs, model.in_bits, expected, model.accumulator_widths()[-1])
 
@@ -31,19 +34,21 @@ def model_of(layers, in_bits):
 
 
 @needs_tools
+@pytest.mark.parametrize("hierarchy", HIERARCHIES)
 @pytest.mark.parametrize("name", ["digits_w4a4.json", "digits_w8a8.json"])
-def test_digit_classifier_is_bit_exact(name, tmp_path):
+def test_digit_classifier_is_bit_exact(name, hierarchy, tmp_path):
     model = QuantizedMLP.from_json((MODELS / name).read_text())
     images = np.load(MODELS / "digits_float.npz")["x_test"]
     anything = np.random.default_rng(0).integers(0, 1 << model.in_bits, size=(500, 64))
     extremes = np.array([[0] * 64, [(1 << model.in_bits) - 1] * 64])
-    result = run(model, np.vstack([images, anything, extremes]), tmp_path)
+    result = run(model, np.vstack([images, anything, extremes]), tmp_path, hierarchy=hierarchy)
     assert (result.vectors, result.mismatches) == (1042, 0)
 
 
 @needs_tools
+@pytest.mark.parametrize("hierarchy", HIERARCHIES)
 @pytest.mark.parametrize("seed", range(6))
-def test_random_models_are_bit_exact(seed, tmp_path):
+def test_random_models_are_bit_exact(seed, hierarchy, tmp_path):
     rng = np.random.default_rng(seed)
     sizes = [int(n) for n in rng.integers(1, 9, size=int(rng.integers(2, 5)))]
     in_bits, weight_bits, act_bits = int(rng.integers(1, 9)), int(rng.integers(2, 9)), int(rng.integers(1, 9))
@@ -63,12 +68,13 @@ def test_random_models_are_bit_exact(seed, tmp_path):
         )
     model = model_of(layers, in_bits)
     inputs = rng.integers(0, 1 << in_bits, size=(300, sizes[0]))
-    result = run(model, inputs, tmp_path)
+    result = run(model, inputs, tmp_path, hierarchy=hierarchy)
     assert (result.vectors, result.mismatches) == (300, 0)
 
 
 @needs_tools
-def test_rounding_and_saturation_paths_by_hand(tmp_path):
+@pytest.mark.parametrize("hierarchy", HIERARCHIES)
+def test_rounding_and_saturation_paths_by_hand(hierarchy, tmp_path):
     # One input, weight 1, so the hidden accumulator equals x (0..15). Shift 2, 2-bit output:
     # round-half-up of x/4 is 0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4 and saturates at 3. The last layer multiplies by 1.
     model = model_of(
@@ -77,17 +83,18 @@ def test_rounding_and_saturation_paths_by_hand(tmp_path):
     inputs = np.arange(16).reshape(16, 1)
     by_hand = np.array([0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3]).reshape(16, 1)
     assert np.array_equal(model.forward(inputs), by_hand)
-    assert run(model, inputs, tmp_path, expected=by_hand).mismatches == 0
+    assert run(model, inputs, tmp_path, expected=by_hand, hierarchy=hierarchy).mismatches == 0
 
 
 @needs_tools
-def test_negative_sums_bias_only_neurons_and_narrow_shift_path(tmp_path):
+@pytest.mark.parametrize("hierarchy", HIERARCHIES)
+def test_negative_sums_bias_only_neurons_and_narrow_shift_path(hierarchy, tmp_path):
     # Neuron 0 is always negative (ReLU gives 0), neuron 1 has only a bias, neuron 2 needs no saturation.
     first = Layer(np.array([[-3, -7], [0, 0], [1, 0]]), np.array([-5, 9, 0]), 4, shift=1, out_bits=8)
     last = Layer(np.array([[5, -6, 7], [-8, 3, 0]]), np.array([-100, 100]), 4)
     model = model_of([first, last], 3)
     inputs = np.array([[a, b] for a in range(8) for b in range(8)])
-    assert run(model, inputs, tmp_path).mismatches == 0
+    assert run(model, inputs, tmp_path, hierarchy=hierarchy).mismatches == 0
 
 
 @needs_tools
@@ -103,9 +110,30 @@ def test_a_wrong_expectation_is_caught(tmp_path):
     assert result.mismatches > 0 and result.first_mismatch >= 0
 
 
-def test_generated_hardware_has_no_multipliers():
+def modules_of(model, hierarchy):
+    return [op.sym_name.data for op in lower_parallel(model, hierarchy=hierarchy).ops]
+
+
+def test_one_module_per_neuron_and_a_top_that_only_wires():
+    model = QuantizedMLP.from_json((MODELS / "digits_w4a4.json").read_text())
+    names = modules_of(model, "neuron")
+    assert names == [f"mlp_l0_n{i}" for i in range(16)] + [f"mlp_l1_n{i}" for i in range(10)] + ["mlp"]
+    top = list(lower_parallel(model).ops)[-1]
+    kinds = {op.name for op in top.walk()} - {"hw.module", "hw.output"}
+    assert kinds == {"hw.instance", "comb.concat"}  # no arithmetic in the top module
+    assert modules_of(model, "flat") == ["mlp"]
+
+
+def test_unknown_hierarchy_is_refused():
+    model = model_of([Layer(np.array([[1]]), np.array([0]), 2)], 4)
+    with pytest.raises(ValueError, match="hierarchy"):
+        lower_parallel(model, hierarchy="layer")
+
+
+@pytest.mark.parametrize("hierarchy", HIERARCHIES)
+def test_generated_hardware_has_no_multipliers(hierarchy):
     model = QuantizedMLP.from_json((MODELS / "digits_w8a8.json").read_text())
-    text = print_mlir(lower_parallel(model))
+    text = print_mlir(lower_parallel(model, hierarchy=hierarchy))
     assert "comb.mul" not in text
     assert "comb.add" in text and "comb.sub" in text
 
