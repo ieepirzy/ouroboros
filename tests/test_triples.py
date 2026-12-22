@@ -29,17 +29,18 @@ def evaluate(shared, bits):
     return np.stack([sum(((values[w] ^ inv) << c for w, c, inv in row), zero) for row in shared.rows], axis=1)
 
 
+@pytest.mark.parametrize(("goal", "readers"), [("area", 2), ("energy", 3)])
 @pytest.mark.parametrize("seed", range(6))
-def test_rows_add_up_to_the_same_numbers(seed):
+def test_rows_add_up_to_the_same_numbers(seed, goal, readers):
     rng = np.random.default_rng(seed)
     wires, columns = int(rng.integers(3, 30)), int(rng.integers(1, 4))
     rows = random_rows(rng, int(rng.integers(2, 40)), wires, columns)
-    shared = share_adders(rows, [0] * wires)
+    shared = share_adders(rows, [0] * wires, goal)
     bits = rng.integers(0, 2, size=(100, wires))
     assert np.array_equal(evaluate(shared, bits), evaluate(SharedAdders(wires, (), tuple(map(tuple, rows))), bits))
-    # Each full adder leaves its readers one bit less each, and has at least two of them.
+    # Each full adder leaves its readers one bit less each, and has at least so many of them.
     saved = sum(map(len, rows)) - sum(map(len, shared.rows))
-    assert saved >= 2 * len(shared.adders)
+    assert saved >= readers * len(shared.adders)
 
 
 def test_one_full_adder_serves_a_sum_and_its_negative():
@@ -80,6 +81,18 @@ def test_outputs_are_shared_again():
     shared = share_adders([[(w, 0, False) for w in range(9)]] * 10, [0] * 9)
     assert len(shared.adders) >= 5
     assert max(wire for adder in shared.adders for wire, _ in adder) >= 9
+
+
+def test_for_energy_shared_full_adders_read_only_given_wires():
+    shared = share_adders([[(w, 0, False) for w in range(9)]] * 10, [0] * 9, "energy")
+    assert len(shared.adders) == 3
+    assert max(wire for adder in shared.adders for wire, _ in adder) < 9
+
+
+def test_for_energy_a_full_adder_needs_three_readers():
+    row = [(0, 0, False), (1, 0, False), (2, 0, False)]
+    assert [len(share_adders([row] * n, [0] * 3, "energy").adders) for n in (2, 3)] == [0, 1]
+    assert len(share_adders([row] * 2, [0] * 3, "area").adders) == 1
 
 
 def test_groups_do_not_mix():

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ouroboros.backend import ModuleCost, export_systemverilog, synthesize
 from ouroboros.golden import QuantizedMLP
-from ouroboros.lower import Adders, lower_parallel, lower_serial, neuron_module_name, shared_module_name
+from ouroboros.lower import Adders, Goal, lower_parallel, lower_serial, neuron_module_name, shared_module_name
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ def measure(
     name: str = "mlp",
     share_levels: int | None = 2,
     adders: Adders = "tree",
-    share_adders: bool = False,
+    share_adders: Goal | None = None,
     serial: bool = False,
 ) -> tuple[list[LayerCost], int]:
     """Lower `model` with one module per neuron and synthesize it. If `serial`, `share_levels` has no effect.

@@ -38,8 +38,11 @@ def main() -> None:
         )
         cmd.add_argument(
             "--share-adders",
-            action="store_true",
-            help="build full adders that several neurons need once; worth it on one-bit activations",
+            nargs="?",
+            choices=["area", "energy"],
+            const="area",
+            help="build full adders that several neurons need once; worth it on one-bit activations. For the least "
+            "area, or for less energy at a little more area",
         )
         cmd.add_argument(
             "--serial",

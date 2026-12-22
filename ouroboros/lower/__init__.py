@@ -5,9 +5,11 @@ from ouroboros.lower.layer import Adders, Hierarchy, neuron_module_name, shared_
 from ouroboros.lower.parallel import lower_parallel, port_widths
 from ouroboros.lower.serial import SerialTiming, lower_serial, serial_timing
 from ouroboros.lower.sharing import SharedLayer, share, unshared
+from ouroboros.lower.triples import Goal
 
 __all__ = [
     "Adders",
+    "Goal",
     "Hierarchy",
     "SerialTiming",
     "SharedLayer",

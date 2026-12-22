@@ -8,9 +8,10 @@ Three options decide what the adders look like. None changes what is computed.
     share_levels=2      Sums that several neurons of a layer need are computed once (sharing.py), nested at
                         most this deep. More levels save area and cost speed. 0 shares nothing, None sets
                         no limit.
-    share_adders=True   Full adders that several neurons need are built once as well (triples.py). This is what
+    share_adders="area" Full adders that several neurons need are built once as well (triples.py). This is what
                         saves on one-bit activations, where shared sums of two save nothing. On wide ones
-                        it finds little that share_levels=2 has left. Not for adders="word".
+                        it finds little that share_levels=2 has left. Not for adders="word". "energy" shares
+                        fewer of them, which takes a little more area and less energy.
     adders="tree"       Each neuron's sum is laid out here as full adders, bit by bit (tree.py).
     adders="cells"      The same trees down to one bit per column, with every full adder an instance of one
                         module, `{name}_fa`, whose outputs are inverted. For libraries whose full-adder cell
@@ -60,6 +61,7 @@ from ouroboros.lower.layer import (
     word_sum,
 )
 from ouroboros.lower.sharing import share
+from ouroboros.lower.triples import Goal
 
 
 def port_widths(model: QuantizedMLP) -> tuple[int, int]:
@@ -109,7 +111,7 @@ def lower_parallel(
     hierarchy: Hierarchy = "neuron",
     share_levels: int | None = 2,
     adders: Adders = "tree",
-    share_adders: bool = False,
+    share_adders: Goal | None = None,
 ) -> ModuleOp:
     """Lower a quantized MLP to combinational `hw` modules. The top module is called `name`."""
     check_options(hierarchy, adders, share_adders)

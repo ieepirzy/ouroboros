@@ -91,7 +91,7 @@ def test_registers_are_counted_one_by_one(tmp_path):
 @needs_tools
 def test_bit_serial_digit_classifier_cost_is_in_the_measured_range(tmp_path):
     model = QuantizedMLP.from_json((MODELS / "digits_w4a4.json").read_text())
-    rows, depth = measure(model, tmp_path, "dut", share_adders=True, serial=True)
+    rows, depth = measure(model, tmp_path, "dut", share_adders="area", serial=True)
     assert [r.registers for r in rows] == [177, 88]
     # Measured 2026-12-22: under a third of the parallel design's 181,470 transistors.
     assert sum(r.transistors for r in rows) == pytest.approx(56_890, rel=0.025)

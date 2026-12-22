@@ -59,7 +59,7 @@ def main() -> None:
     p.add_argument("--inputs", type=int, default=32)
     p.add_argument("--neurons", type=int, default=64)
     p.add_argument("--share-levels", type=int, default=2)
-    p.add_argument("--share-adders", action="store_true", help="share full adders too: sums of three bits")
+    p.add_argument("--share-adders", nargs="?", choices=["area", "energy"], const="area", help="share full adders too")
     p.add_argument("--adders", choices=["tree", "cells"], default="cells")
     p.add_argument("--serial", action="store_true", help="bit-serial neurons: --bits clocks, registers and all")
     p.add_argument("--utilization", type=float, default=70, help="cell area after synthesis over core area, percent")
@@ -73,7 +73,7 @@ def main() -> None:
         a.share_levels = 0  # shared sums of two save nothing on single bits
     tag = f"{a.weights}_b{a.bits}_{a.inputs}x{a.neurons}_s{a.share_levels}_u{a.utilization:g}"
     if a.share_adders:
-        tag += "_t"
+        tag += "_t" if a.share_adders == "area" else "_te"
     if a.serial:
         tag += "_serial"
     if a.adders != "cells":

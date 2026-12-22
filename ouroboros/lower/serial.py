@@ -55,6 +55,7 @@ from ouroboros.lower.layer import (
     word_sum,
 )
 from ouroboros.lower.sharing import Signal, unshared
+from ouroboros.lower.triples import Goal
 
 
 @dataclass(frozen=True)
@@ -164,7 +165,7 @@ def lower_serial(
     name: str = "mlp",
     hierarchy: Hierarchy = "neuron",
     adders: Adders = "tree",
-    share_adders: bool = False,
+    share_adders: Goal | None = None,
 ) -> ModuleOp:
     """Lower a quantized MLP to a bit-serial pipeline of `hw` modules. The top module is called `name`.
 
