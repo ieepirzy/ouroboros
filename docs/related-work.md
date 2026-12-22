@@ -14,7 +14,7 @@ For a layer `y = Wx` where each output has fan-in `N`, every design below is the
 
 - Speed goes as `1/k`.
 - Area per weight falls toward one transistor as `k` grows, until the readout and wiring dominate.
-- Energy per token is roughly flat in `k`, because every active weight is used once per token either way. Energy is about (active weights) × (energy per use).
+- Energy per token would be flat in `k` if a use always cost the same, because every active weight is used once per token either way. It does not. With `k = 1` the adders are built for the weights, so zeros cost nothing and neurons share sums. Hardware that takes turns must be ready for any weight. Laid out at 7 nm, a use costs 1.3 fJ in logic and 7.8 fJ in 64-row ROM ([experiments/rom-block](../experiments/rom-block/README.md)).
 
 This is the spatial ↔ temporal dial in [architecture.md](architecture.md), with numbers attached. The `scale5` toy in [experiments/ir-roundtrip](../experiments/ir-roundtrip/README.md) is the `k = 1` end.
 

@@ -18,6 +18,10 @@
         layout = pkgs.mkShell {
           packages = [ pkgs.circt pkgs.iverilog pkgs.yosys pkgs.openroad ];
         };
+        # Adds circuit simulation, for experiments/rom-block.
+        rom = pkgs.mkShell {
+          packages = [ pkgs.circt pkgs.iverilog pkgs.yosys pkgs.openroad pkgs.xyce ];
+        };
       });
     };
 }

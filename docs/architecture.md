@@ -142,7 +142,7 @@ Each layer sits somewhere on a spectrum:
 
 Neither involves fetching weights over a bus. In both, a weight is a local, single-cycle resource.
 
-At scale ROM wins on density. For tiny models, fully spatial is simplest and fastest. The compiler chooses **per layer**, and where the crossover falls (as a function of model size, process node and concurrency) is an open research question this project means to measure.
+At scale ROM wins on density, and logic on energy: at 7 nm, ternary weights in 64-row ROM take a quarter of the area and six times the energy of the same weights in logic ([experiments/rom-block](../experiments/rom-block/README.md)). For tiny models, fully spatial is simplest and fastest. The compiler chooses **per layer**, and where the crossover falls (as a function of model size, process node and concurrency) is an open research question this project means to measure.
 
 ### Utilization and autoregression
 

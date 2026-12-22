@@ -127,7 +127,7 @@ Industrial scale. Realistically needs funding and commercial process access.
 
 These run alongside the phases and produce results in their own right.
 
-- **Spatial / temporal crossover.** At what model size, process node and concurrency does dissolving weights into logic stop paying off against ROM plus shared compute? First 7 nm layouts: [experiments/wide-layer-layout](experiments/wide-layer-layout/README.md).
+- **Spatial / temporal crossover.** At what model size, process node and concurrency does dissolving weights into logic stop paying off against ROM plus shared compute? First 7 nm layouts of both: [logic](experiments/wide-layer-layout/README.md) and [ROM](experiments/rom-block/README.md). ROM with 64 rows takes a quarter of the area and six times the energy.
 - **Physical reality versus logical estimates.** How well do synthesis-level metrics predict post-routing area, timing and power for constant-weight designs? Building fast, calibrated cost models for design-space search.
 - **Reliability of hardwired models.** Fault injection into weights and activations; accuracy degradation versus fault rate; mask ROM's immunity to soft errors; aging under a constant workload; using defect tolerance to raise effective yield.
 - **Models shaped for hardwired silicon.** On a GPU a dense matrix is the cheapest layer; in hardwired silicon it is the most expensive. What do structured layers (low-rank, butterfly, sparse), lookup-based approximations and skipping inactive rows cost in accuracy, and what do they save in area? The compiler reports quality next to area for any layer type, which makes this measurable.
@@ -137,11 +137,11 @@ These run alongside the phases and produce results in their own right.
 
 Ideas that are interesting but not scheduled:
 
-- Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile
+- Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile. The measured trade is a quarter of the area for six times the energy per use ([experiments/rom-block](experiments/rom-block/README.md))
 - Sharing one ROM readout among experts that are rarely active together
 - Several activation bits per clock instead of one (digit-serial), as a width between bit-serial and fully parallel. Shared sums of two save nothing on one-bit values and more on wider ones ([experiments/sharing-scale](experiments/sharing-scale/README.md))
 - Sharing sums only within groups of about 128 neurons. Beyond that the wires cost more than the adders saved ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md))
-- A ROM block in our own layout flow: the readout as standard cells, the array as a black box with an estimated cell, and the energy of both. Published ROM figures at 7 nm are area estimates without energy, and heat decides the comparison ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md#against-rom))
+- ROM rows that hold the sum of a few weights instead of one weight, so that fewer bits reach the adders. The adders take most of a ROM block's energy ([experiments/rom-block](experiments/rom-block/README.md#what-would-change-the-answer))
 - Joining blocks of about 256 inputs into neurons of thousands: adders and registers between blocks, and the wires they need. Wider single blocks do not route (same experiment)
 - Fewer glitches still. They take 30% of the energy of neurons with shared adders, down from 40%, and 25% without ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md#fewer-glitches)). What is left comes from shared bits and carries that arrive after the activations
 - A lower supply voltage. Energy goes with its square, and heat holds these blocks to a fifth of the speed they could run at. By a rough estimate 0.5 V instead of 0.7 V halves the energy and costs a third of the top speed, which is more than fewer glitches can give. Measuring it takes a cell library characterized at that voltage, and ASAP7 has none at its typical corner
