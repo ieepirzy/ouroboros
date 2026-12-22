@@ -74,6 +74,11 @@ def test_digit_classifier_cost_is_in_the_measured_range(share_levels, adders, tr
     assert measured == pytest.approx(depth, rel=0.1)
 
 
+def test_full_adder_cells_are_not_counted_in_gates(tmp_path):
+    with pytest.raises(ValueError, match="cells"):
+        measure(one_layer([[1, 1]]), tmp_path, "dut", adders="cells")
+
+
 def test_layer_costs_refuses_a_top_module_with_logic():
     model = one_layer([[1, 1]])
     flat = {"mlp": ModuleCost(gates=30, transistors=100, depth=9)}

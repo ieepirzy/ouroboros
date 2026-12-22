@@ -31,9 +31,10 @@ def main() -> None:
         )
         cmd.add_argument(
             "--adders",
-            choices=["tree", "word"],
+            choices=["tree", "cells", "word"] if cmd is compile_cmd else ["tree", "word"],
             default="tree",
-            help="lay out each neuron's sum as full adders, or leave a wide addition to the synthesis tool",
+            help="lay out each neuron's sum as full adders (cells: as instances of an inverting full-adder cell), "
+            "or leave a wide addition to the synthesis tool",
         )
     args = parser.parse_args()
 

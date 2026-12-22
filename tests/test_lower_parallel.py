@@ -29,6 +29,9 @@ LAYOUTS = [
     ("neuron", None, "word"),
     ("neuron", 0, "word"),
     ("flat", 2, "tree"),
+    ("neuron", 2, "cells"),
+    ("neuron", 0, "cells"),
+    ("flat", 2, "cells"),
     ("flat", 0, "word"),
 ]
 every_layout = pytest.mark.parametrize("layout", LAYOUTS, ids=lambda x: "-".join(str(part) for part in x))
@@ -179,6 +182,25 @@ def test_the_tree_spends_at_most_one_full_adder_per_bit_added():
     adders = sum(op.name == "comb.or" for op in module.walk())  # one carry each
     bits = unshared(weights, 4).adder_bits()
     assert 0.5 * bits < adders < bits
+
+
+def test_inverting_full_adders_need_few_inverters():
+    # Full adders pass inverted bits on and take subtracted bits as they come. What is left to invert is a bit
+    # whose column has too few others of its kind: a few per column, however many weights there are.
+    rng = np.random.default_rng(0)
+    inverters, columns = [], 0
+    for fan_in in (32, 128):
+        weights = rng.integers(-8, 8, size=(4, fan_in))
+        model = model_of([Layer(weights, np.array([-77, 5, 1000, 0]), 4)], 4)
+        full_adder, *rest = lower_parallel(model, share_levels=0, adders="cells").ops
+        assert full_adder.sym_name.data == "mlp_fa"
+        ops = [op for module in rest for op in module.walk()]
+        instances = sum(op.name == "hw.instance" and op.module_name.root_reference.data == "mlp_fa" for op in ops)
+        assert 0.5 * unshared(weights, 4).adder_bits() < instances < unshared(weights, 4).adder_bits()
+        inverters.append(sum(op.name == "comb.xor" and len(op.operands) == 2 for op in ops))
+        columns = 4 * model.accumulator_widths()[-1]
+    assert max(inverters) <= 3 * columns
+    assert inverters[1] < 1.5 * inverters[0]
 
 
 @every_layout
