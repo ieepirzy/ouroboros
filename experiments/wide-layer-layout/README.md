@@ -71,14 +71,14 @@ The densest form takes one activation bit per clock. First only the adders, with
 | Inputs × neurons | Metal | Shared for | Densest fill that fits | µm² per weight | One clock |
 |---|---|---|---|---|---|
 | 64 × 64 | M2 to M7 | area | 84% | 0.217 | 1.43 ns |
-| 128 × 64 | M2 to M7 | area | 84% | 0.170 | 1.58 ns |
-| 128 × 64 | M2 to M7 | energy | 86% | 0.173 | 1.46 ns |
-| 128 × 64 | M2 to M7 | not shared | 86% | 0.201 | 1.34 ns |
+| 128 × 64 | M2 to M7 | area | 84% | 0.170 | 1.59 ns |
+| 128 × 64 | M2 to M7 | energy | 86% | 0.173 | 1.47 ns |
+| 128 × 64 | M2 to M7 | not shared | 86% | 0.201 | 1.37 ns |
 | 128 × 128 | M2 to M7 | area | 78% | 0.180 | 1.80 ns |
-| 128 × 128 | M2 to M9 | area | 82% | 0.172 | 1.66 ns |
-| 256 × 64 | M2 to M7 | energy | 76% | 0.166 | 1.70 ns |
-| **256 × 64** | **M2 to M9** | **area** | **84%** | **0.143** | **1.79 ns** |
-| 256 × 64 | M2 to M9 | energy | 81% | 0.156 | 1.63 ns |
+| 128 × 128 | M2 to M9 | area | 82% | 0.172 | 1.70 ns |
+| 256 × 64 | M2 to M7 | energy | 76% | 0.166 | 1.73 ns |
+| **256 × 64** | **M2 to M9** | **area** | **84%** | **0.143** | **1.82 ns** |
+| 256 × 64 | M2 to M9 | energy | 81% | 0.156 | 1.65 ns |
 | 256 × 64 | M2 to M9 | not shared | 86% | 0.175 | 1.64 ns |
 
 - **Registers belong to neurons, not to weights.** A neuron has 13 to 15 register bits here, whatever its width. With the adders and gates of the running total that is about 6 µm² of cells per neuron: half of all cells with 64 inputs, a third with 128, a fifth with 256.
@@ -92,8 +92,8 @@ The densest form takes one activation bit per clock. First only the adders, with
 
 | Ternary weights | µm² per weight | Each weight is used every | Activation bits × weights per ns, per µm² |
 |---|---|---|---|
-| Bit-serial logic, laid out here, shared for area (256 × 64) | 0.143 | 1.79 ns | 3.9 |
-| The same, shared for energy | 0.156 | 1.63 ns | 3.9 |
+| Bit-serial logic, laid out here, shared for area (256 × 64) | 0.143 | 1.82 ns | 3.8 |
+| The same, shared for energy | 0.156 | 1.65 ns | 3.9 |
 | The same, not shared | 0.175 | 1.64 ns | 3.5 |
 | ROM, 16 rows per column (estimate) | 0.099 | 10.7 ns | 0.94 |
 | ROM, 64 rows (estimate) | 0.061 | 42.7 ns | 0.39 |
@@ -123,7 +123,7 @@ Energy per weight for each activation bit, from a gate-level simulation with cel
 | **The same, shared for energy** | 0.89 fJ | **1.31 fJ** | 8.4 W/mm² |
 | Four bits per clock, shared sums, adders only, 32 × 64 | 0.51 fJ | 1.05 fJ | 9.7 W/mm² |
 
-- **Logic cannot run at full speed everywhere at once.** An H100 GPU is at about 0.9 W/mm² (700 W on 814 mm²). At that level the whole neurons run at 94 to 134 MHz. Their timing would allow 560 to 750.
+- **Logic cannot run at full speed everywhere at once.** An H100 GPU is at about 0.9 W/mm² (700 W on 814 mm²). At that level the whole neurons run at 94 to 134 MHz. Their timing would allow 550 to 730.
 - **So the best block is the one with the least energy, unless the die is full.** With 256 inputs, sharing for energy takes as much energy as not sharing, in 11% less area. With 128 inputs not sharing still uses 4% less.
 - **Registers are 8 to 15% of a whole neuron's energy**, the clock tree 3 to 7%, and the wires that bring the activations in 4 to 11%.
 - **That is still a lot of throughput.** The weights of the 2B model would spend about 22 µJ per token with 8-bit activations: 100 W is 4.6 million tokens per second. Attention and memory are not included.
@@ -185,9 +185,10 @@ Shared sums of two save nothing on one-bit activations, because two bits add up 
   | 4 bits, 32 × 128, shared sums | 85% | **71** | 10% |
   | 1 bit, 64 × 128, shared full adders | 85% | **105** | 9% |
   | Bit-serial neurons, 128 × 64, shared for area | 78% | 0 | 4% |
-  | **Bit-serial neurons, 128 × 64, shared for energy** | **84%** | **0** | 1% |
+  | Bit-serial neurons, 128 × 64, shared for energy | 84% | 0 | −1% |
+  | **Bit-serial neurons, 256 × 64, shared for energy, M2 to M9** | **78%** | **0** | 3% |
 
-  All but the last row were routed with the compiler as it was before [Fewer glitches](#fewer-glitches). The two that failed stopped after 20 passes, with the count still falling. Of these, 36 and 32 are on M1, and every one of them is between the two outputs of one full adder, whose pins sit side by side. The rest are crowded spots on M2 to M4. So the densest shared blocks of bare adders are what global routing allows, and a clean one needs somewhat more room. We have not measured how much. **For whole neurons the densest block that routed clean is 0.178 µm² per weight.** The 256-input blocks (0.143 to 0.175 µm²) have not been shown to: an earlier 84% version still had 19,980 violations after 4 passes, when we stopped it, and the two clean ones had 1,278 and 444 by then.
+  All but the last two rows were routed with the compiler as it was before [Fewer glitches](#fewer-glitches). The two that failed stopped after 20 passes, with the count still falling. Of these, 36 and 32 are on M1, and every one of them is between the two outputs of one full adder, whose pins sit side by side. The rest are crowded spots on M2 to M4. So the densest shared blocks of bare adders are what global routing allows, and a clean one needs somewhat more room. We have not measured how much. **For whole neurons the densest block that routed clean is 0.163 µm² per weight** (256 inputs, 22 passes). The denser 256-input blocks (0.143 and 0.156 µm²) have not been shown to: an earlier 84% version still had 19,980 violations after 4 passes, when we stopped it, and the two clean ones shared for energy had 2,627 and 444 by then.
 - Random weights, not trained ones. The 40% zeros are an assumption.
 - ASAP7 is a predictive academic library. No foundry process has these exact numbers.
 - Only the bit-serial blocks have registers. In the others, delays of 1.0 to 1.9 ns are for the whole tree in one clock.
