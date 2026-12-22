@@ -31,7 +31,8 @@ set_load 1.0 [all_outputs]
 set_dont_use {*x1p*_ASAP7* *xp*_ASAP7* SDF* ICG*}
 
 proc report {tag} {
-  set path [lindex [find_timing_paths -path_delay max] 0]
+  # Without the sort, the first path is the worst of the first clock, not of all clocks.
+  set path [lindex [find_timing_paths -path_delay max -sort_by_slack] 0]
   set delay [expr {($::period - [get_property $path slack]) / $::ns}]
   puts "RESULT ${tag}_delay_ns [format %.3f $delay]"
   puts "RESULT ${tag}_cell_um2 [format %.1f [expr {[rsz::design_area] * 1e12}]]"
@@ -91,7 +92,7 @@ report global_routed
 write_db $out/global_routed.odb
 if {$::env(STOP) eq "global"} { exit }
 
-detailed_route -output_drc $out/drc.rpt -droute_end_iter 20 -verbose 1
+detailed_route -output_drc $out/drc.rpt -droute_end_iter 40 -verbose 1
 write_db $out/routed.odb
 write_verilog $out/routed.v
 define_process_corner -ext_model_index 0 X

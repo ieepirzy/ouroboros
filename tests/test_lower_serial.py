@@ -22,12 +22,13 @@ needs_tools = pytest.mark.skipif(
 )
 # (hierarchy, adders, share_adders). The first is the default.
 LAYOUTS = [
-    ("neuron", "tree", False),
-    ("neuron", "cells", True),
-    ("flat", "cells", True),
-    ("neuron", "tree", True),
-    ("neuron", "word", False),
-    ("flat", "word", False),
+    ("neuron", "tree", None),
+    ("neuron", "cells", "area"),
+    ("flat", "cells", "area"),
+    ("neuron", "tree", "area"),
+    ("neuron", "cells", "energy"),
+    ("neuron", "word", None),
+    ("flat", "word", None),
 ]
 every_layout = pytest.mark.parametrize("layout", LAYOUTS, ids=lambda x: "-".join(str(part) for part in x))
 
@@ -164,6 +165,6 @@ def test_generated_hardware_has_no_multipliers(layout):
 
 def test_unknown_options_are_refused():
     model = random_model(np.random.default_rng(0), (3, 2), 2, shifts=(), out_bits=())
-    for options in ({"hierarchy": "tree"}, {"adders": "carry"}, {"adders": "word", "share_adders": True}):
+    for options in ({"hierarchy": "tree"}, {"adders": "carry"}, {"adders": "word", "share_adders": "area"}):
         with pytest.raises(ValueError):
             lower_serial(model, **options)

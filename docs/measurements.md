@@ -4,6 +4,24 @@ Figures the compiler has produced so far, with the command that reproduces each.
 
 Everything on this page is **pre-layout**: gate counts and logic depth from synthesis, with no wiring. Phase I's real figures are area and timing after place and route ([ROADMAP.md](../ROADMAP.md)). Treat these as a first look, not a result.
 
+## 2026-12-22: full adders shared for energy
+
+```sh
+nix develop
+python -m ouroboros cost models/digits_w4a4.json --out build --serial --share-adders energy
+```
+
+`--share-adders energy` builds a full adder once only if three neurons need it, and never lets one read another. In 7 nm layouts that saves energy: [experiments/wide-layer-layout](../experiments/wide-layer-layout/README.md#fewer-glitches). Here is what it costs in gates, on the bit-serial designs of the next section:
+
+| Model | Full adders shared for | Transistors | Per weight | Depth of one clock |
+|---|---|---|---|---|
+| 4-bit | area | 56,890 | 48 | 42 |
+| 4-bit | energy | 62,260 | 53 | 41 |
+| 8-bit | area | 128,898 | 109 | 51 |
+| 8-bit | energy | 139,236 | 118 | 49 |
+
+That is 8 to 9% more transistors, so it is an option and not the default. These layers have 16 and 10 neurons, and few full adders find three readers. With 64 neurons it took 7% more cell area in layout.
+
 ## 2026-12-22: bit-serial
 
 ```sh

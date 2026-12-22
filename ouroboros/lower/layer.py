@@ -14,8 +14,8 @@ from xdsl.dialects.builtin import ArrayAttr, IntegerAttr, IntegerType, StringAtt
 from xdsl.ir import Attribute, Block, Operation, Region, SSAValue
 
 from ouroboros.lower.sharing import BLOCK, SharedLayer
-from ouroboros.lower.tree import Columns, full_adder
-from ouroboros.lower.triples import Input, Use, share_adders
+from ouroboros.lower.tree import CELL_CARRY, CELL_SUM, Columns, full_adder
+from ouroboros.lower.triples import LIMITS, Goal, Input, Use, share_adders
 
 IN = hw.DirectionAttr(hw.Direction.INPUT)
 OUT = hw.DirectionAttr(hw.Direction.OUTPUT)
@@ -23,6 +23,9 @@ OUT = hw.DirectionAttr(hw.Direction.OUTPUT)
 Hierarchy = Literal["neuron", "flat"]
 Adders = Literal["tree", "cells", "word"]
 Neuron = Callable[..., SSAValue]  # (builder, signals, neuron number, *controls) -> its output
+
+# What the buffers and long wires to many neurons add to a shared full-adder cell's delay, in the units of tree.py.
+TO_MANY = 5
 
 
 def neuron_module_name(name: str, layer: int, neuron: int) -> str:
@@ -112,7 +115,7 @@ class LayerPlan:
     out_width: int  # of a neuron's output
     adders: Adders
     cell: str  # module to use for full adders if adders is "cells"
-    share_adders: bool
+    share_adders: Goal | None  # what to share full adders for, if at all
     constants: tuple[int, ...]
     widths: tuple[int, ...]
 
@@ -151,11 +154,11 @@ class Bits:
                     uses.append((number[j, n], shift + n, inverted))
             rows.append(uses)
             self.constants.append(constant)
-        if plan.share_adders:
+        if plan.share_adders is not None:
             block: list[int] = []
             for j, signal in enumerate(signals):
                 block.append(j // BLOCK if signal.parts is None else block[signal.parts[0]])
-            shared = share_adders(rows, [block[j] for j, _ in self.wires])
+            shared = share_adders(rows, [block[j] for j, _ in self.wires], plan.share_adders)
             rows, self.adders = shared.rows, shared.adders
         else:
             self.adders = ()
@@ -163,7 +166,11 @@ class Bits:
         self.ready = [signals[j].ready for j, _ in self.wires]
         self.inverted = [False] * len(self.wires)  # whether the wire carries the inverse of its bit
         for adder in self.adders:
-            self.ready += [max(self.ready[wire] for wire, _ in adder) + 2] * 2
+            ready = max(self.ready[wire] for wire, _ in adder)
+            if plan.adders == "cells":
+                self.ready += [ready + CELL_SUM + TO_MANY, ready + CELL_CARRY + TO_MANY]
+            else:
+                self.ready += [ready + 2] * 2
             self.inverted += [self.adds_inverses(adder) != (plan.adders == "cells")] * 2
 
     def adds_inverses(self, adder: tuple[Input, Input, Input]) -> bool:
@@ -419,7 +426,7 @@ def lower_layer(
     neurons = range(len(plan.sums.rows))
     if hierarchy == "flat":
         values = _shared_sums(b, plan.sums, _inputs(b, bus, plan))
-        outputs = _shared_adders(b, plan, values) if plan.share_adders else {}
+        outputs = _shared_adders(b, plan, values) if plan.share_adders is not None else {}
         signals = Signals(b, plan, values.__getitem__, outputs.__getitem__)  # read by every neuron of the layer
         return b.pack([neuron(b, signals, i, *(v for _, v in controls)) for i in neurons], plan.out_width), []
     t = SharedBus(plan)
@@ -442,10 +449,12 @@ def lower_layer(
     return b.pack(outs, plan.out_width), children
 
 
-def check_options(hierarchy: str, adders: str, share_adders: bool) -> None:
+def check_options(hierarchy: str, adders: str, share_adders: str | None) -> None:
     if hierarchy not in ("neuron", "flat"):
         raise ValueError(f"unknown hierarchy {hierarchy!r}")
     if adders not in ("tree", "cells", "word"):
         raise ValueError(f"unknown adders {adders!r}")
-    if share_adders and adders == "word":
+    if share_adders not in (None, *LIMITS):
+        raise ValueError(f"unknown goal for share_adders {share_adders!r}")
+    if share_adders is not None and adders == "word":
         raise ValueError('share_adders needs full adders to share: use adders="tree" or "cells"')

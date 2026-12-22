@@ -143,7 +143,8 @@ Ideas that are interesting but not scheduled:
 - Sharing sums only within groups of about 128 neurons. Beyond that the wires cost more than the adders saved ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md))
 - A ROM block in our own layout flow: the readout as standard cells, the array as a black box with an estimated cell, and the energy of both. Published ROM figures at 7 nm are area estimates without energy, and heat decides the comparison ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md#against-rom))
 - Joining blocks of about 256 inputs into neurons of thousands: adders and registers between blocks, and the wires they need. Wider single blocks do not route (same experiment)
-- Fewer glitches, which are a third to a half of the energy of blocks with shared sums or shared full adders. A register on every shared wire costs about the area that sharing saves, so cheaper ways are worth looking for: registers at a few levels only, or trees whose bits arrive together (same experiment)
+- Fewer glitches still. They take 30% of the energy of neurons with shared adders, down from 40%, and 25% without ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md#fewer-glitches)). What is left comes from shared bits and carries that arrive after the activations
+- A lower supply voltage. Energy goes with its square, and heat holds these blocks to a fifth of the speed they could run at. By a rough estimate 0.5 V instead of 0.7 V halves the energy and costs a third of the top speed, which is more than fewer glitches can give. Measuring it takes a cell library characterized at that voltage, and ASAP7 has none at its typical corner
 - Training or fine-tuning weights so that more partial sums repeat
 - Summing along a wire by charge or time delay instead of with adders
 - Double-sided boards, die stacking and in-chip liquid cooling for very large models

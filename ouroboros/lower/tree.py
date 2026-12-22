@@ -4,6 +4,9 @@ A sum is laid out as columns of bits, one column per power of two. Full adders t
 column and return one there and one in the next column, until no column holds more than two. The two
 rows left go through one ordinary adder.
 
+With `cell` set (below), full adders go on until every column holds one bit. That makes the ordinary adder a chain of
+the same cells, whose late bits join last. In 7 nm layouts it wastes less energy than an adder made for speed.
+
 Two things keep the tree small:
 
 - **Nothing is sign-extended.** A bit `d` that counts as `-2**c` is the same as `(1 - d) * 2**c - 2**c`,
@@ -12,7 +15,9 @@ Two things keep the tree small:
   compile time, so they are added up here and enter the tree as a single number.
 
 Which three bits to add next is decided by when they are ready: always the earliest. Late bits, such as
-those of a shared sum, then join near the end of the tree instead of holding up all of it.
+those of a shared sum, then join near the end of the tree instead of holding up all of it. It also saves energy. An
+adder whose inputs arrive at different times flips its outputs several times per clock, and every flip goes on down
+the tree. That only works if the times are right, and a cell's sum takes twice as long as its carry.
 
 **Inverting full adders.** The full-adder cell of some libraries, ASAP7 among them, gives both outputs inverted.
 Two inverters to turn them back add 43% to its area there. They are rarely needed: a full adder whose three
@@ -31,6 +36,10 @@ from xdsl.ir import SSAValue
 BIT = IntegerType(1)
 Heap = list[tuple[int, int, SSAValue]]
 Cell = Callable[[SSAValue, SSAValue, SSAValue], tuple[SSAValue, SSAValue]]
+
+# How long a full-adder cell takes for each output, in units of about 22 ps. Measured in placed ASAP7 blocks, with the
+# wires (experiments/wide-layer-layout). Only the proportions matter.
+CELL_CARRY, CELL_SUM = 2, 4
 
 
 def full_adder(builder, x: SSAValue, y: SSAValue, z: SSAValue) -> tuple[SSAValue, SSAValue]:
@@ -83,20 +92,34 @@ class Columns:
             kind = not few
         else:
             kind = third[0] is None or (third[1] is not None and third[1] < third[0])
-        (_, _, x), (ready, _, y), (latest, _, z) = (heapq.heappop(column[kind]) for _ in range(3))
+        (_, _, x), (_, _, y), (ready, _, z) = (heapq.heappop(column[kind]) for _ in range(3))
         carry, total = self.cell(x, y, z)
-        ready = max(ready + 1, latest) + 1
-        self.add_bit(total, c, not kind, ready)
-        self.add_bit(carry, c + 1, not kind, ready)
+        self.add_bit(total, c, not kind, ready + CELL_SUM)
+        self.add_bit(carry, c + 1, not kind, ready + CELL_CARRY)
+
+    def _add_last_two(self, c: int, one: bool) -> None:
+        """A half adder in column c, on its only two bits. If `one`, one of them is the constant 1."""
+        ready, x = self._pop(self.columns[c])
+        if one:
+            total, carry = self._not(x), x
+        else:
+            ready, y = self._pop(self.columns[c])
+            total, carry = self.b.emit(XorOp([x, y], BIT)), self.b.emit(AndOp([x, y], BIT))
+        self.add_bit(total, c, ready=ready + 1)
+        self.add_bit(carry, c + 1, ready=ready + 1)
 
     def sum(self) -> SSAValue:
         """The total as a `width`-bit two's-complement word."""
         b = self.b
         constant = self.constant % (1 << self.width)
-        rows: tuple[list[SSAValue], list[SSAValue]] = ([], [])
+        rows: list[list[SSAValue]] = [[], []] if self.cell is None else [[]]
         for c, column in enumerate(self.columns):
             one = bool(constant >> c & 1)
-            while len(column[0]) + len(column[1]) + one > 2:
+            while (count := len(column[0]) + len(column[1]) + one) > len(rows):
+                if count == 2:
+                    self._add_last_two(c, one)
+                    one = False
+                    continue
                 if self.cell is not None and not one:
                     self._add_with_cell(c)
                     continue
@@ -116,4 +139,4 @@ class Columns:
             left += [b.const(1, 1)] if one else []
             for row in rows:
                 row.append(left.pop(0) if left else b.const(0, 1))
-        return b.add([b.pack(rows[0], 1), b.pack(rows[1], 1)], self.width)
+        return b.add([b.pack(row, 1) for row in rows], self.width)

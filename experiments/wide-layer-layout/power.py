@@ -6,10 +6,12 @@ Takes the directory run.py made for the block. Prints one line of JSON.
 """
 
 import argparse
+import itertools
 import json
 import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +19,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 VECTORS, CLOCK_PS = 100, 4000
 SERIAL_VECTORS, WARM_UP = 8, 2  # the first ones flush the registers, which start unknown, and are not measured
+VOLTS = 0.7  # of the library's typical corner
 TESTBENCH = """`timescale 1ps/1ps
 module tb;
   reg [{x}:0] x, stimulus [0:{last}];
@@ -47,19 +50,20 @@ module tb;
   mlp dut (.clk(clk), .start(start), .x(x), .y(y), .valid(valid));
   always #({clock} / 2) clk = ~clk;
   always @(posedge clk) if (valid === 1) $display("y %h", y);
-  // The other inputs come out of registers behind the same clock tree.
+  // The other inputs come out of registers behind the same clock tree. Without delays they change together with the
+  // registers inside: anything later would be a second wave through every adder tree, and count as glitches.
   initial begin
     {annotate}
     $readmemh("{hex}", stimulus);
     repeat ({latency} + 2) @(posedge clk);
     for (i = 0; i <= {last}; i = i + 1) begin
       if (i == {warm_up}) begin $dumpfile("{vcd}"); $dumpvars(0, dut); end
-      #{input_delay} x = stimulus[i];
-      start = i % {bits} == 0;
+      x <= #{input_delay} stimulus[i];
+      start <= #{input_delay} i % {bits} == 0;
       @(posedge clk);
     end
+    start <= #{input_delay} 0;
     #1 $dumpoff;
-    #{input_delay} start = 0;
     repeat (2) @(posedge clk);
     $finish;
   end
@@ -108,6 +112,16 @@ def fold_wires(sdf: Path, to: Path) -> None:
         f.write(")\n")
 
 
+def input_wires(report: str, words: list[int]) -> float:
+    """Joules per clock to charge the wires of input x, and the pins on them. `words` is x before and in each clock."""
+    nets = re.findall(r"^Net x\[(\d+)\]$.*?Total capacitance: ([\d.]+)(?:-([\d.]+))?", report, re.M | re.S)
+    if not nets:
+        raise SystemExit("no input wires in the report")
+    flips = [before ^ after for before, after in itertools.pairwise(words)]
+    farads = {int(k): (float(low) + float(high or low)) / 2 * 1e-15 for k, low, high in nets}
+    return sum(c * sum(f >> k & 1 for f in flips) for k, c in farads.items()) * VOLTS**2 / 2 / len(flips)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("block", type=Path, help="a directory under out/")
@@ -124,7 +138,7 @@ def main() -> None:
         command = ["openroad", "-no_splash", "-exit", HERE / "power.tcl"]
         return subprocess.run(command, env=env, check=True, capture_output=True, text=True).stdout
 
-    openroad("export", IN=block / "global_routed.odb")
+    report = openroad("export", IN=block / "global_routed.odb")
     fold_wires(out / "gates.sdf", out / "delays.sdf")
     netlist = (out / "gates.v").read_text()
     x_msb, y_msb = (
@@ -133,7 +147,9 @@ def main() -> None:
     vectors = SERIAL_VECTORS + WARM_UP if serial else VECTORS
     x = np.random.default_rng(3).integers(0, 1 << bits, size=(vectors, w.shape[1]))
     clocks = [row >> t & 1 for row in x for t in range(bits)] if serial else x
-    (out / "x.hex").write_text("".join(f"{pack(row, 1 if serial else bits):x}\n" for row in clocks))
+    words = [pack(row, 1 if serial else bits) for row in clocks]
+    (out / "x.hex").write_text("".join(f"{word:x}\n" for word in words))
+    wires = input_wires(report, words[WARM_UP * bits - 1 :] if serial else [0, *words])
     y_bits = (y_msb + 1) // w.shape[0]
     expected = [pack(row, y_bits) for row in x @ w.T]
 
@@ -141,14 +157,15 @@ def main() -> None:
     models = out / "models.v"
     text = "\n".join(f.read_text() for f in sorted((library / "verilog").glob("*.v")))
     models.write_text("`timescale 1ps/1ps\n" + re.sub(r"`timescale.*", "", text) + MODELS)
-    energy, parts = {}, {}
-    for name, flag in (("glitch_free", "-gno-specify"), ("with_glitches", "-gspecify")):
+
+    def joules_per_clock(name: str) -> dict[str, float]:
+        flag = "-gspecify" if name == "with_glitches" else "-gno-specify"
         vcd, bench, program = (out / f"{name}.{kind}" for kind in ("vcd", "v", "vvp"))
         annotate = f'$sdf_annotate("{out / "delays.sdf"}", dut);' if name == "with_glitches" else ""
         sizes = {"x": x_msb, "y": y_msb, "last": len(clocks) - 1, "clock": CLOCK_PS}
         if serial:
-            tree = result["clock_tree_delay_ns"] * 1000 if name == "with_glitches" else 0
-            sizes |= {"bits": bits, "latency": bits - 1, "warm_up": WARM_UP * bits, "input_delay": round(tree) + 55}
+            input_delay = round(result["clock_tree_delay_ns"] * 1000) + 55 if name == "with_glitches" else 0
+            sizes |= {"bits": bits, "latency": bits - 1, "warm_up": WARM_UP * bits, "input_delay": input_delay}
         text = SERIAL_TESTBENCH if serial else TESTBENCH
         bench.write_text(text.format(annotate=annotate, hex=out / "x.hex", vcd=vcd, **sizes))
         command = ["iverilog", "-g2012", flag, "-s", "tb", "-o", program, bench, out / "gates.v", models]
@@ -161,13 +178,18 @@ def main() -> None:
         report = openroad("measure", IN=out / "gates.odb", VCD=vcd)
         if not re.search(r"^unannotated +0$", report, re.M):
             raise SystemExit("some pins have no activity")
-        joules = {  # per clock
+        vcd.unlink()
+        return {
             kind: float(watts) * CLOCK_PS * 1e-12
             for kind, watts in re.findall(r"^(Total|Sequential|Clock) +\S+ +\S+ +\S+ +(\S+)", report, re.M)
         }
-        energy[name] = joules.pop("Total")
-        parts = joules
-        vcd.unlink()
+
+    names = ("glitch_free", "with_glitches")
+    with ThreadPoolExecutor(2) as pool:
+        runs = dict(zip(names, pool.map(joules_per_clock, names), strict=True))
+    energy, parts = {name: runs[name]["Total"] + wires for name in names}, runs["with_glitches"]
+    del parts["Total"]
+    parts["Input_wires"] = wires
     per_clock = w.size * (1 if serial else bits)
     shares = {f"{kind.lower()}_share": round(e / energy["with_glitches"], 3) for kind, e in parts.items()}
     print(
@@ -176,7 +198,7 @@ def main() -> None:
                 "case": result["case"],
                 "vectors_bit_exact": vectors,
                 **{f"{k}_fj_per_weight_bit": round(e / per_clock * 1e15, 3) for k, e in energy.items()},
-                **(shares if serial else {}),
+                **shares,
                 "w_per_mm2_at_1ghz": round(energy["with_glitches"] * 1e9 / result["core_um2"] * 1e6, 2),
             }
         )

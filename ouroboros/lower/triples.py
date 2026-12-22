@@ -12,6 +12,11 @@ the sharing go far:
   `z - x - y` in another read the same full adder.
 - Its outputs are bits like any other. Later full adders can take them as inputs.
 
+**For area or for energy.** For the least area, every full adder that two neurons need is worth it, and they may follow
+each other. That costs energy in two ways. A shared full adder drives long wires, which only pays with enough readers.
+And the deeper they follow each other, the more the neurons' bits differ in when they arrive, so the trees behind them
+flip several times per clock. For the least energy, a full adder needs three readers and reads only given wires.
+
 The search is greedy: always the three bits most neurons still have in common. Three wires can agree in no more
 places than two of them do, which gives a cheap upper bound. Only the triples whose bound is the highest are
 counted, and since a use, once replaced, never comes back, old counts stay valid as bounds.
@@ -24,15 +29,26 @@ import heapq
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 
 Use = tuple[int, int, bool]  # wire, column, inverted
 Input = tuple[int, bool]  # wire, inverted
 
-# Uses that make a full adder worth sharing. Two save one full adder and need wires to two places. In 7 nm layouts
-# asking for four, and so for fewer wires, made one-bit blocks 8% bigger (experiments/wide-layer-layout).
-MIN_USES = 2
+Goal = Literal["area", "energy"]
+
+
+@dataclass(frozen=True)
+class Limits:
+    min_uses: int  # that make a full adder worth sharing
+    chained: bool  # whether shared full adders may read each other
+
+
+# Two uses save one full adder and need wires to two places. In 7 nm layouts of whole bit-serial neurons, the limits
+# for energy take 7% more cell area and save 9% of the energy with 128 inputs, 4% with 256
+# (experiments/wide-layer-layout).
+LIMITS: dict[Goal, Limits] = {"area": Limits(2, True), "energy": Limits(3, False)}
 
 
 @dataclass(frozen=True)
@@ -64,7 +80,7 @@ class SharedAdders:
         return rows
 
 
-def share_adders(rows: Sequence[Sequence[Use]], groups: Sequence[int]) -> SharedAdders:
+def share_adders(rows: Sequence[Sequence[Use]], groups: Sequence[int], goal: Goal = "area") -> SharedAdders:
     """Find full adders that several rows need. `groups[w]` is the group of wire w: only wires of one group mix."""
     adders: list[tuple[Input, Input, Input]] = []
     left: list[list[Use]] = [[] for _ in rows]
@@ -72,7 +88,7 @@ def share_adders(rows: Sequence[Sequence[Use]], groups: Sequence[int]) -> Shared
     for wire, group in enumerate(groups):
         members[group].append(wire)
     for wires in members.values():
-        part = _Group([[use for use in row if groups[use[0]] == groups[wires[0]]] for row in rows], wires)
+        part = _Group([[use for use in row if groups[use[0]] == groups[wires[0]]] for row in rows], wires, LIMITS[goal])
         part.run()
         # Wires are numbered within the group: the given ones first, then its full adders' outputs.
         place = wires + [len(groups) + 2 * len(adders) + n for n in range(2 * len(part.adders))]
@@ -93,7 +109,8 @@ class _Group:
     on the places where a third, older wire can join them.
     """
 
-    def __init__(self, rows: Sequence[Sequence[Use]], wires: list[int]) -> None:
+    def __init__(self, rows: Sequence[Sequence[Use]], wires: list[int], limits: Limits) -> None:
+        self.min_uses, self.chained = limits.min_uses, limits.chained
         self.adders: list[tuple[Input, Input, Input]] = []
         # Three bits of value 2**c become one of 2**c and one of 2**(c+1), so a row's total never grows.
         self.columns = max((sum(1 << c for _, c, _ in row) for row in rows), default=0).bit_length() + 1
@@ -113,7 +130,7 @@ class _Group:
         while self.queue:
             bound, _, new, old, sign = heapq.heappop(self.queue)
             uses, third, third_sign = self._best_third(new, old, sign)
-            if uses < MIN_USES:
+            if uses < self.min_uses:
                 continue
             if self.queue and -uses > self.queue[0][0]:  # another pair may do better: come back to this one later
                 self._enqueue(uses, new, old, sign)
@@ -139,13 +156,13 @@ class _Group:
         difference, total = others @ self.bits[new, places], np.abs(others).sum(axis=1)
         for sign in (1, -1):
             bounds = (total + sign * difference) / 2
-            for old in np.flatnonzero(bounds >= MIN_USES):
+            for old in np.flatnonzero(bounds >= self.min_uses):
                 self._enqueue(int(bounds[old]), new, int(old), sign)
 
     def _best_third(self, new: int, old: int, sign: int) -> tuple[int, int, int]:
         """(uses, wire, sign) of the wire older than both that is most often with them, relative to `old`."""
         places = np.flatnonzero(self.bits[old] * self.bits[new] == sign)
-        if len(places) < MIN_USES or old == 0:
+        if len(places) < self.min_uses or old == 0:
             return 0, 0, 1
         others = self.bits[:old, places]
         difference, total = others @ self.bits[old, places], np.abs(others).sum(axis=1)
@@ -166,4 +183,5 @@ class _Group:
         self.depth += [max(self.depth[third], self.depth[old], self.depth[new]) + 1] * 2
         for wire in (self.count, self.count + 1):
             self.count += 1
-            self._offer(wire)
+            if self.chained:
+                self._offer(wire)
