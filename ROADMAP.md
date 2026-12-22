@@ -52,6 +52,7 @@ Phase I deliberately ignores how many dies a large model would need, packaging, 
 - [x] Constant-coefficient arithmetic via canonical signed digit (CSD) shift-add networks (`OPT-01`); shared partial sums (`OPT-02`)
   - [x] CSD shift-add, with each input's shifted copies shared across a layer, and zero weights costing nothing (`OPT-01`, `OPT-03`)
   - [x] Partial sums shared between the neurons of a layer, and within a neuron ([ouroboros/lower/sharing.py](ouroboros/lower/sharing.py), `OPT-02`)
+  - [x] Full adders shared between neurons, which also saves on one-bit activations ([ouroboros/lower/triples.py](ouroboros/lower/triples.py), `OPT-02`)
   - [x] Each neuron's sum laid out as an adder tree by the compiler ([ouroboros/lower/tree.py](ouroboros/lower/tree.py))
 - [ ] Two lowerings of the same layer, chosen per layer: **fully parallel** (all activation bits at once) and **bit-serial** (one activation bit per clock, one shared accumulator per neuron)
   - [x] Fully parallel, for whole models, bit-exact against the golden model ([ouroboros/lower/parallel.py](ouroboros/lower/parallel.py))
@@ -137,10 +138,9 @@ Ideas that are interesting but not scheduled:
 
 - Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile
 - Sharing one ROM readout among experts that are rarely active together
-- Several activation bits per clock instead of one (digit-serial), as a width between bit-serial and fully parallel. Shared sums save nothing on one-bit values and more on wider ones ([experiments/sharing-scale](experiments/sharing-scale/README.md))
-- Sharing groups of three one-bit inputs, so that bit-serial logic gains from sharing too. An adder count gives 1.4 to 1.6× fewer full adders ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md))
-- Sharing sums only within groups of about 128 neurons. Beyond that the wires cost more than the adders saved (same experiment)
-- Registers inside deep adder trees to stop glitches, which are more than half the energy of a shared 4-bit block (same experiment)
+- Several activation bits per clock instead of one (digit-serial), as a width between bit-serial and fully parallel. Shared sums of two save nothing on one-bit values and more on wider ones ([experiments/sharing-scale](experiments/sharing-scale/README.md))
+- Sharing sums only within groups of about 128 neurons. Beyond that the wires cost more than the adders saved ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md))
+- Fewer glitches, which are about half the energy of blocks with shared sums or shared full adders. A register on every shared wire costs about the area that sharing saves, so cheaper ways are worth looking for: registers at a few levels only, or trees whose bits arrive together (same experiment)
 - Training or fine-tuning weights so that more partial sums repeat
 - Summing along a wire by charge or time delay instead of with adders
 - Double-sided boards, die stacking and in-chip liquid cooling for very large models

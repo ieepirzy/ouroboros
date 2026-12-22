@@ -36,7 +36,7 @@ Adder bits per weight with no limit on nesting. The first column is without shar
 ## Reading
 
 - **Sharing gets better with more neurons, slowly.** From 64 neurons up, each fourfold increase takes off another 6 to 11%. A pair of inputs has only so many combinations of shift and sign, so with more neurons each one repeats more often.
-- **It saves nothing on one-bit activations, at any size.** Two one-bit values add up to a two-bit value, so a neuron that reads the sum adds as many bits as before. A bit-serial design cannot gain from pairs. It would need groups of three or more.
+- **It saves nothing on one-bit activations, at any size.** Two one-bit values add up to a two-bit value, so a neuron that reads the sum adds as many bits as before. A bit-serial design cannot gain from pairs. It needs groups of three, which the compiler now shares as well with `--share-adders` ([layout results](../wide-layer-layout/README.md#sharing-sums-of-three)). They are not in the table.
 - **So activation bits per clock is a dial, not a choice between two designs.** An 8-bit activation can go through in 8, 4, 2 or 1 steps. Multiplying the adder bits by the steps gives the work for one whole activation:
 
   | Bits per clock | Clocks | Ternary, 1,024 neurons | 4-bit, 1,024 neurons |
