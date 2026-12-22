@@ -136,6 +136,15 @@ def test_every_input_of_a_small_model(layout, tmp_path):
 
 
 @needs_tools
+def test_no_line_outgrows_the_simulators_buffer(tmp_path):
+    # Icarus gives up on a line of more than 16 kB. The comments CIRCT adds by default get that long here.
+    weights = np.random.default_rng(0).integers(-8, 8, size=(16, 64))
+    model = model_of([Layer(weights, np.zeros(16, dtype=int), 4)], 4)
+    sv = export_systemverilog(lower_parallel(model, hierarchy="flat"), tmp_path, "dut")
+    assert max(map(len, sv.read_text().splitlines())) < 2000
+
+
+@needs_tools
 def test_a_wrong_expectation_is_caught(tmp_path):
     """The comparison can fail: hardware built from one model must not match another's outputs."""
     model = QuantizedMLP.from_json((MODELS / "digits_w4a4.json").read_text())
