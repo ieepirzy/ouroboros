@@ -13,9 +13,19 @@ array set ::env {TAP_CELL_NAME TAPCELL_ASAP7_75t_R MACRO_ROWS_HALO_X 2 MACRO_ROW
 read_verilog $::env(NET)
 link_design mlp
 set period [expr {$::env(PERIOD_NS) * $ns}]
-create_clock -name v -period $period
-set_input_delay 0 -clock v [all_inputs]
-set_output_delay 0 -clock v [all_outputs]
+set clocked [expr {[llength [get_ports -quiet clk]] > 0}]
+if {$clocked} {
+  # Inputs come from registers like the ones inside, and outputs go to such registers: 0.055 ns from the clock to
+  # the output, 0.02 ns of setup. Clock io stands for theirs. It gets the clock tree's delay once there is a tree.
+  create_clock -name v -period $period [get_ports clk]
+  create_clock -name io -period $period
+  set_input_delay [expr {0.055 * $ns}] -clock io [all_inputs -no_clocks]
+  set_output_delay [expr {0.02 * $ns}] -clock io [all_outputs]
+} else {
+  create_clock -name v -period $period
+  set_input_delay 0 -clock v [all_inputs]
+  set_output_delay 0 -clock v [all_outputs]
+}
 set_driving_cell -lib_cell BUFx4_ASAP7_75t_R [all_inputs]
 set_load 1.0 [all_outputs]
 set_dont_use {*x1p*_ASAP7* *xp*_ASAP7* SDF* ICG*}
@@ -50,8 +60,24 @@ repair_design
 repair_tie_fanout TIELOx1_ASAP7_75t_R/L
 repair_tie_fanout TIEHIx1_ASAP7_75t_R/H
 detailed_placement
+if {$clocked} {
+  repair_clock_inverters
+  clock_tree_synthesis -root_buf BUFx12f_ASAP7_75t_R -buf_list "BUFx4_ASAP7_75t_R BUFx8_ASAP7_75t_R" \
+    -sink_clustering_enable -dont_use_dummy_load
+  set_propagated_clock [get_clocks v]
+  detailed_placement
+}
 estimate_parasitics -placement
+if {$clocked} {
+  set pins [all_registers -clock_pins]
+  set sum 0.0
+  foreach pin $pins { set sum [expr {$sum + [get_property $pin arrival_max_rise]}] }
+  set_clock_latency [expr {$sum / [llength $pins]}] [get_clocks io]
+  puts "RESULT registers [llength $pins]"
+  puts "RESULT clock_tree_delay_ns [format %.3f [expr {$sum / [llength $pins] / $ns}]]"
+}
 repair_timing -setup -repair_tns 0; # the slowest paths only
+if {$clocked} { repair_timing -hold }
 detailed_placement
 check_placement
 puts "RESULT core_um2 [format %.1f [core_area]]"

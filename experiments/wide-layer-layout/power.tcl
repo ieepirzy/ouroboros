@@ -3,7 +3,14 @@ set P $::env(PLATFORM_DIR)
 foreach lib [glob $P/lib/NLDM/*.lib] { read_liberty $lib }
 read_db $::env(IN)
 source $P/setRC.tcl
-create_clock -name v -period 1000
+# The simulation's own period: clock pins get their activity from here, not from the VCD.
+set period $::env(PERIOD_PS)
+if {[llength [get_ports -quiet clk]]} {
+  create_clock -name v -period $period [get_ports clk]
+  set_propagated_clock [get_clocks v]
+} else {
+  create_clock -name v -period $period
+}
 set_input_delay 0 -clock v [all_inputs]
 set_output_delay 0 -clock v [all_outputs]
 set_load 1.0 [all_outputs]
