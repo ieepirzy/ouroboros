@@ -53,6 +53,8 @@ def measure(
 
     Returns the cost of each layer, and the longest path through the whole model in gates.
     """
+    if adders == "cells":  # each module is counted without its instances, so this would miss every full adder
+        raise ValueError('adders="cells" is for a cell library; gates are counted for "tree" and "word"')
     sv = export_systemverilog(lower_parallel(model, name, "neuron", share_levels, adders), out_dir, stem)
     modules, depth = synthesize(sv, name)
     return layer_costs(model, modules, name), depth

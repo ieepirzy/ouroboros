@@ -13,27 +13,38 @@ Two things keep the tree small:
 
 Which three bits to add next is decided by when they are ready: always the earliest. Late bits, such as
 those of a shared sum, then join near the end of the tree instead of holding up all of it.
+
+**Inverting full adders.** The full-adder cell of some libraries, ASAP7 among them, gives both outputs inverted.
+Two inverters to turn them back add 43% to its area there. They are rarely needed: a full adder whose three
+inputs are all inverted gives the outputs inverted once more, so upright. So with `cell` set, every waiting bit
+remembers whether its wire is inverted, adders take three bits of the same kind, and their outputs are bits of
+the other kind. A subtracted input is an inverted bit from the start, so it costs no inverter either.
 """
 
 import heapq
+from collections.abc import Callable
 
 from xdsl.dialects.builtin import IntegerType
 from xdsl.dialects.comb import AndOp, OrOp, XorOp
 from xdsl.ir import SSAValue
 
 BIT = IntegerType(1)
+Heap = list[tuple[int, int, SSAValue]]
+Cell = Callable[[SSAValue, SSAValue, SSAValue], tuple[SSAValue, SSAValue]]
 
 
 class Columns:
     """Bits waiting to be summed, modulo 2**width, together with `constant`.
 
-    `builder` is the lowering's op builder: `emit`, `const`, `pack` and `add`.
+    `builder` is the lowering's op builder: `emit`, `const`, `pack` and `add`. `cell`, if given, makes one
+    inverting full adder: (x, y, z) to (inverted carry, inverted sum).
     """
 
-    def __init__(self, builder, width: int, constant: int = 0) -> None:
-        self.b, self.width, self.constant = builder, width, constant
-        # Per column a heap of (ready time, order of arrival, bit). The order makes ties deterministic.
-        self.columns: list[list[tuple[int, int, SSAValue]]] = [[] for _ in range(width)]
+    def __init__(self, builder, width: int, constant: int = 0, cell: Cell | None = None) -> None:
+        self.b, self.width, self.constant, self.cell = builder, width, constant, cell
+        # Per column two heaps of (ready time, order of arrival, wire): wires that carry their bit, and wires
+        # that carry its inverse. The order of arrival makes ties deterministic.
+        self.columns: list[tuple[Heap, Heap]] = [([], []) for _ in range(width)]
         self.count = 0
 
     def add_bit(self, bit: SSAValue, column: int, negative: bool, ready: int = 0) -> None:
@@ -41,14 +52,41 @@ class Columns:
         if column >= self.width:
             return  # a multiple of 2**width
         if negative:
-            bit = self.b.emit(XorOp([bit, self.b.const(1, 1)], BIT))
             self.constant -= 1 << column
-        self._push(column, ready, bit)
+        self._push(column, ready, bit, inverted=negative)
 
-    def _push(self, column: int, ready: int, bit: SSAValue) -> None:
+    def _push(self, column: int, ready: int, wire: SSAValue, inverted: bool = False) -> None:
+        if inverted and self.cell is None:
+            wire, inverted = self._not(wire), False
         if column < self.width:
-            heapq.heappush(self.columns[column], (ready, self.count, bit))
+            heapq.heappush(self.columns[column][inverted], (ready, self.count, wire))
             self.count += 1
+
+    def _not(self, wire: SSAValue) -> SSAValue:
+        return self.b.emit(XorOp([wire, self.b.const(1, 1)], BIT))
+
+    def _pop(self, column: tuple[Heap, Heap]) -> tuple[int, SSAValue]:
+        """The earliest bit of a column, on a wire that is not inverted."""
+        inverted = not column[0] or (bool(column[1]) and column[1][0] < column[0][0])
+        ready, _, wire = heapq.heappop(column[inverted])
+        return ready, self._not(wire) if inverted else wire
+
+    def _add_with_cell(self, c: int) -> None:
+        """One inverting full adder in column c, on the three bits of one kind that are ready first."""
+        column = self.columns[c]
+        third = [heapq.nsmallest(3, kind)[2][0] if len(kind) >= 3 else None for kind in column]
+        if third == [None, None]:  # two of one kind and one or two of the other: turn one around
+            few = len(column[0]) > len(column[1])
+            ready, order, wire = heapq.heappop(column[few])
+            heapq.heappush(column[not few], (ready, order, self._not(wire)))
+            kind = not few
+        else:
+            kind = third[0] is None or (third[1] is not None and third[1] < third[0])
+        (_, _, x), (ready, _, y), (latest, _, z) = (heapq.heappop(column[kind]) for _ in range(3))
+        carry, total = self.cell(x, y, z)
+        ready = max(ready + 1, latest) + 1
+        self._push(c, ready, total, inverted=not kind)
+        self._push(c + 1, ready, carry, inverted=not kind)
 
     def sum(self) -> SSAValue:
         """The total as a `width`-bit two's-complement word."""
@@ -57,22 +95,26 @@ class Columns:
         rows: tuple[list[SSAValue], list[SSAValue]] = ([], [])
         for c, column in enumerate(self.columns):
             one = bool(constant >> c & 1)
-            while len(column) + one > 2:
-                _, _, x = heapq.heappop(column)
-                ready, _, y = heapq.heappop(column)
+            while len(column[0]) + len(column[1]) + one > 2:
+                if self.cell is not None and not one:
+                    self._add_with_cell(c)
+                    continue
+                _, x = self._pop(column)
+                ready, y = self._pop(column)
                 if one:  # x + y + 1: the sum bit is XNOR, the carry is OR
                     one = False
                     total = b.emit(XorOp([x, y, b.const(1, 1)], BIT))
                     carry = b.emit(OrOp([x, y], BIT))
                 else:  # z arrives last, and passes through one gate level where x and y pass through two
-                    latest, _, z = heapq.heappop(column)
+                    latest, z = self._pop(column)
                     ready = max(ready + 1, latest)
                     half = b.emit(XorOp([x, y], BIT))
                     total = b.emit(XorOp([half, z], BIT))
                     carry = b.emit(OrOp([b.emit(AndOp([x, y], BIT)), b.emit(AndOp([half, z], BIT))], BIT))
                 self._push(c, ready + 1, total)
                 self._push(c + 1, ready + 1, carry)
-            left = [bit for _, _, bit in sorted(column)] + ([b.const(1, 1)] if one else [])
+            left = [self._pop(column)[1] for _ in range(len(column[0]) + len(column[1]))]
+            left += [b.const(1, 1)] if one else []
             for row in rows:
                 row.append(left.pop(0) if left else b.const(0, 1))
         return b.add([b.pack(rows[0], 1), b.pack(rows[1], 1)], self.width)
