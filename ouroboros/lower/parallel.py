@@ -12,9 +12,10 @@ Three options decide what the adders look like. None changes what is computed.
                         saves on one-bit activations, where shared sums of two save nothing. On wide ones
                         it finds little that share_levels=2 has left. Not for adders="word".
     adders="tree"       Each neuron's sum is laid out here as full adders, bit by bit (tree.py).
-    adders="cells"      The same trees, with every full adder an instance of one module, `{name}_fa`, whose
-                        outputs are inverted. For libraries whose full-adder cell works that way, such as
-                        ASAP7: synthesis replaces the module by the cell. Without that it gains nothing.
+    adders="cells"      The same trees down to one bit per column, with every full adder an instance of one
+                        module, `{name}_fa`, whose outputs are inverted. For libraries whose full-adder cell
+                        works that way, such as ASAP7: synthesis replaces the module by the cell. Without that
+                        it gains nothing.
     adders="word"       Each neuron's sum is one wide `comb.add`, and the synthesis tool arranges it. Meant
                         for targets with their own fast adders, such as FPGA carry chains, and as a reference.
 

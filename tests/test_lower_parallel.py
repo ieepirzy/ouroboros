@@ -13,6 +13,7 @@ import pytest
 from ouroboros.backend import export_systemverilog, print_mlir
 from ouroboros.golden import Layer, QuantizedMLP
 from ouroboros.lower import lower_parallel, unshared
+from ouroboros.lower.layer import LayerPlan
 from ouroboros.verify import simulate_combinational
 
 MODELS = Path(__file__).resolve().parent.parent / "models"
@@ -172,6 +173,13 @@ def full_adders(module):
     return sum(op.name == "hw.instance" and op.module_name.root_reference.data == "mlp_fa" for op in module.walk())
 
 
+def test_with_cells_the_sums_need_no_other_adder():
+    model = ternary_on_one_bit(sizes=(32, 8))
+    for adders, expected in (("tree", 8), ("cells", 0)):
+        module = lower_parallel(model, share_levels=0, adders=adders)
+        assert sum(op.name == "comb.add" for op in module.walk()) == expected
+
+
 def test_shared_full_adders_are_built_once():
     model = ternary_on_one_bit(sizes=(32, 64))
     before, after = (
@@ -188,6 +196,14 @@ def test_shared_full_adders_are_built_once():
     for op in ops:
         if op.name == "hw.instance":
             assert sum(operand.owner.name == "comb.xor" for operand in op.operands) <= 1
+
+
+def test_trees_expect_a_shared_cells_sum_after_its_carry():
+    sums = unshared(np.ones((4, 3), dtype=int), 1)
+    bits = LayerPlan(sums, 1, 3, "cells", "mlp_fa", True, constants=(0,) * 4, widths=(3,) * 4).bits
+    assert len(bits.adders) == 1
+    ready = {column: bits.ready[wire] for wire, column, _ in bits.rows[0]}  # one bit of value 1 and one of value 2
+    assert bits.ready[0] < ready[1] < ready[0]
 
 
 @needs_tools
@@ -274,7 +290,7 @@ def test_generated_hardware_has_no_multipliers(layout):
     model = QuantizedMLP.from_json((MODELS / "digits_w8a8.json").read_text())
     text = print_mlir(lower(model, layout))
     assert "comb.mul" not in text
-    assert "comb.add" in text
+    assert ('hw.instance "fa" @mlp_fa' if layout[2] == "cells" else "comb.add") in text
 
 
 def test_zero_weights_cost_nothing():

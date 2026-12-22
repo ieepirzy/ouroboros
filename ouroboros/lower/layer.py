@@ -14,7 +14,7 @@ from xdsl.dialects.builtin import ArrayAttr, IntegerAttr, IntegerType, StringAtt
 from xdsl.ir import Attribute, Block, Operation, Region, SSAValue
 
 from ouroboros.lower.sharing import BLOCK, SharedLayer
-from ouroboros.lower.tree import Columns, full_adder
+from ouroboros.lower.tree import CELL_CARRY, CELL_SUM, Columns, full_adder
 from ouroboros.lower.triples import Input, Use, share_adders
 
 IN = hw.DirectionAttr(hw.Direction.INPUT)
@@ -23,6 +23,9 @@ OUT = hw.DirectionAttr(hw.Direction.OUTPUT)
 Hierarchy = Literal["neuron", "flat"]
 Adders = Literal["tree", "cells", "word"]
 Neuron = Callable[..., SSAValue]  # (builder, signals, neuron number, *controls) -> its output
+
+# What the buffers and long wires to many neurons add to a shared full-adder cell's delay, in the units of tree.py.
+TO_MANY = 5
 
 
 def neuron_module_name(name: str, layer: int, neuron: int) -> str:
@@ -163,7 +166,11 @@ class Bits:
         self.ready = [signals[j].ready for j, _ in self.wires]
         self.inverted = [False] * len(self.wires)  # whether the wire carries the inverse of its bit
         for adder in self.adders:
-            self.ready += [max(self.ready[wire] for wire, _ in adder) + 2] * 2
+            ready = max(self.ready[wire] for wire, _ in adder)
+            if plan.adders == "cells":
+                self.ready += [ready + CELL_SUM + TO_MANY, ready + CELL_CARRY + TO_MANY]
+            else:
+                self.ready += [ready + 2] * 2
             self.inverted += [self.adds_inverses(adder) != (plan.adders == "cells")] * 2
 
     def adds_inverses(self, adder: tuple[Input, Input, Input]) -> bool:
