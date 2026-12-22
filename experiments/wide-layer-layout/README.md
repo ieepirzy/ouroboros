@@ -5,9 +5,9 @@ Run on 2026-12-22. Two questions were open after the sharing pass (`OPT-02`). Do
 **Short answers.**
 
 - Sharing survives layout up to 128 neurons and starts to lose at 256, so a wide layer should share in groups of about 128.
-- A whole bit-serial neuron, with its registers, running total and clock tree, takes **0.143 µm² per ternary weight**, or 0.156 in the version that uses less energy. That is 2.3 to 2.6× the best estimate for ROM, and still puts a 2-billion-weight model on one die.
-- It uses every weight in every clock, where a 64-row ROM uses each once in 64. At full speed that is about 10× the ROM's work per mm².
-- Heat does not allow full speed. At the heat density of a GPU the logic does 1.7 to 1.8× the work per mm² of a ROM that could keep its speed, and that ROM probably cannot. So the next gain is energy, not area.
+- A whole bit-serial neuron, with its registers, running total and clock tree, takes **0.143 µm² per ternary weight**, or 0.156 in the version that uses less energy. That puts a 2-billion-weight model on one die. The same neurons with their weights in 64-row ROM take a quarter of the area ([rom-block](../rom-block/README.md)).
+- It uses every weight in every clock, where a 64-row ROM uses each once in 64. At full speed that is 17× the ROM's work per mm².
+- Heat does not allow full speed. At the heat density of a GPU the logic does six times the ROM's work per mm², because it takes a sixth of the energy. So the next gain is energy, not area.
 - Flips that do no work took 40% of the energy of neurons with shared adders. [Better trees and less sharing](#fewer-glitches) cut that waste by a quarter to a third, and the whole by 6 to 10%.
 
 ## How to run it
@@ -88,22 +88,23 @@ The densest form takes one activation bit per clock. First only the adders, with
 
 ### Against ROM
 
-[Ankhdjet](https://github.com/mpai17/ankhdjet) publishes figures for mask ROM at 7 nm. **None of them is a drawn cell.** Its block of 655,360 weights is placed and clocked, but the ROM inside is a black box whose cell area (0.070 µm² per weight) is an estimate. With its margins the block comes to 0.098 µm². Around it are a row counter and result registers, and no accumulators. The figures below come from its whole-model estimate instead, which does charge for sense circuits and accumulators. We took out the KV cache, attention and 12% die overhead.
+[rom-block](../rom-block/README.md) lays out the same kind of neurons with their weights in mask ROM, with the same cells and tools. [Ankhdjet](https://github.com/mpai17/ankhdjet) publishes estimates for ROM at 7 nm. The rows below come from its whole-model estimate, without the KV cache, attention and 12% die overhead.
 
 | Ternary weights | µm² per weight | Each weight is used every | Activation bits × weights per ns, per µm² |
 |---|---|---|---|
 | Bit-serial logic, laid out here, shared for area (256 × 64) | 0.143 | 1.82 ns | 3.8 |
 | The same, shared for energy | 0.156 | 1.65 ns | 3.9 |
 | The same, not shared | 0.175 | 1.64 ns | 3.5 |
-| ROM, 16 rows per column (estimate) | 0.099 | 10.7 ns | 0.94 |
+| ROM, 16 rows per column, laid out | 0.108 | 26 ns | 0.36 |
+| ROM, 64 rows, laid out | 0.0385 | 113 ns | 0.23 |
+| ROM, 256 rows, laid out | 0.0217 | 359 ns | 0.13 |
+| ROM, 16 rows (Ankhdjet's estimate) | 0.099 | 10.7 ns | 0.94 |
 | ROM, 64 rows (estimate) | 0.061 | 42.7 ns | 0.39 |
 | ROM, 256 rows (estimate) | 0.052 | 171 ns | 0.11 |
 
-- **ROM is denser, and logic is faster by more than ROM is denser.** Per mm² at full speed the logic does about 10× the work of the 64-row ROM and 4× that of the 16-row one.
-- **Then heat takes most of that back** (next section). At 0.9 W/mm² the logic does 0.69 in the units of the table when shared for energy, and 0.66 when shared for area. That is 1.8 and 1.7× the 64-row ROM at full speed.
-- **The ROM probably cannot run at full speed either.** This is an inference, not a measurement. Its digital readout has two capture registers per column, clocked on every read. In the blocks here a register takes 1.9 fJ per clock, and its share of the clock tree 0.8 fJ. Two of them come to 5.4 fJ per weight and activation bit, or half that if reads for zero bits are skipped. A whole logic neuron takes 1.3 to 1.5 fJ. We found no published energy per read at 7 nm.
-- **The area estimate for ROM holds up.** `one_neuron.py` maps the least readout that a 2,560-input neuron needs: 40 columns of 64 rows, one adder tree, one running total. That is 0.024 µm² per weight. With Ankhdjet's 0.027 µm² cell it makes 0.051, before word-line drivers and space for wires.
-- **What it means for a real model, as an estimate:** the 2.08 billion ternary weights of BitNet b1.58 2B4T would take about 300 mm² of logic, or 325 mm² shared for energy. With Ankhdjet's figures for the KV cache, attention and overhead, the chip comes to about 390 or 420 mm², against 199 mm² with 64-row ROM. A die can be about 815 mm².
+- **ROM is denser, and logic is faster by more than ROM is denser.**
+- **Heat decides, and logic wins there by more than we first thought.** At 0.9 W/mm² the logic does 0.69 in the units of the table when shared for energy, and the 64-row ROM 0.115. An earlier version of this page had only the estimates, without energy, and put logic at 1.7 to 1.8× the ROM.
+- **What it means for a real model, as an estimate:** the 2.08 billion ternary weights of BitNet b1.58 2B4T would take about 300 mm² of logic, 325 mm² shared for energy, or 80 mm² of 64-row ROM. A die can be about 815 mm². With Ankhdjet's figures for the KV cache, attention and overhead, the logic chips come to about 390 and 420 mm².
 - So for ternary models of a few billion weights, density alone does not force ROM. Well beyond that, it does.
 
 ## Heat
