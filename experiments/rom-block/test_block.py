@@ -1,4 +1,4 @@
-"""Mistakes made on purpose in small blocks whose matrices share adders. The comparison must notice every one."""
+"""Mistakes made on purpose in small blocks, most with matrices that share adders. The comparison must notice all."""
 
 import re
 import shutil
@@ -49,10 +49,22 @@ SEVERAL_PASSES = {
     ),
     "what the shift drops is lost": ("block.sv", "low <= {total[4 - 1:0], low} >> 4", "low <= 0"),
 }
+# One matrix has no registers behind its arrays.
+ALONE = {name: SEVERAL_BITS[name] for name in ("weight -1 counts like 1", "weight -1 is off by one")} | {
+    "sums are added one clock early": ("block.sv", "first = firsts[1]", "first = firsts[0]"),
+    "activations meet the weights of the row before": (
+        "block.sv",
+        re.compile(r"hold #\(16\) holds .*?;"),
+        "assign held = {4{x[15:0]}};",
+    ),
+    "arrays get each other's activations": SEVERAL_BITS["arrays get each other's activations"],
+}
+BLOCKS = {"1": ("1", "4"), "4": ("4", "4"), "8": ("8", "4"), "8, one matrix": ("8", "1")}  # bits per read, matrices
 CASES = [
     *(("1", name, mistake) for name, mistake in MISTAKES.items()),
     *(("8", name, mistake) for name, mistake in SEVERAL_BITS.items()),
     *(("4", name, mistake) for name, mistake in (SEVERAL_BITS | SEVERAL_PASSES).items()),
+    *(("8, one matrix", name, mistake) for name, mistake in ALONE.items()),
 ]
 
 
@@ -65,29 +77,42 @@ def simulate(folder: Path) -> list[str]:
 
 @pytest.fixture(scope="module")
 def blocks(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    """Four matrices of 32 inputs, for 1, 4 and 8 activation bits per read.
+    """Blocks with 32 inputs, for 1, 4 and 8 activation bits per read.
 
     block.py stops with an error unless they match the golden model.
     """
     made = {}
-    for take in ("1", "4", "8"):
+    for name, (take, share) in BLOCKS.items():
         out = tmp_path_factory.mktemp("block")
-        options = ["--rows", "16", "--inputs", "32", "--share", "4", "--take", take, "--stop", "simulate", "--out", out]
+        options = [
+            "--rows",
+            "16",
+            "--inputs",
+            "32",
+            "--share",
+            share,
+            "--take",
+            take,
+            "--stop",
+            "simulate",
+            "--out",
+            out,
+        ]
         subprocess.run([sys.executable, HERE / "block.py", *options], check=True)
-        made[take] = next(out.iterdir())
+        made[name] = next(out.iterdir())
     return made
 
 
-@pytest.mark.parametrize(("take", "mistake"), [case[::2] for case in CASES], ids=[f"{c[0]} bit: {c[1]}" for c in CASES])
-def test_mistake_is_noticed(take: str, mistake: tuple, blocks: dict[str, Path], tmp_path: Path) -> None:
-    (name, old, new), block = mistake, blocks[take]
+@pytest.mark.parametrize(("kind", "mistake"), [case[::2] for case in CASES], ids=[f"{c[0]}: {c[1]}" for c in CASES])
+def test_mistake_is_noticed(kind: str, mistake: tuple, blocks: dict[str, Path], tmp_path: Path) -> None:
+    (name, old, new), block = mistake, blocks[kind]
     folder = tmp_path / "broken"
     shutil.copytree(block, folder)
     # The arrays look for their weights where block.py put them.
     model = folder / "rom16x64.v"
     model.write_text(model.read_text().replace(str(block), str(folder)))
     right = simulate(folder)
-    assert len(right) == 5
+    assert len(right) == (5 if BLOCKS[kind][1] == "4" else 2)
     text = (folder / name).read_text()
     if old is None:
         broken = (folder / new).read_text()
