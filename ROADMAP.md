@@ -108,6 +108,23 @@ Autoregressive generation with a small language model, starting at millions of p
 
 **Exit:** a small transformer generates text in simulation and on FPGA, bit-exact against the golden model.
 
+## Milestone: Qwen4-35B on one chip
+
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) with all of its layers on one full-size die (815 mm², 7 nm class). It is a current open model with 256 experts per layer, so it tests what Phase III needs at a size where one die is within reach. It sits between the phases: it needs the op library and the ROM backend of Phase II, and the first items of Phase III.
+
+**Where it stands.** On paper the weights and one conversation take 810 mm² in mask ROM, if 16 experts share each set of adders and weights are stored in about two bits. That leaves no room for the rest of the chip. The budget, its levers and its limits are in [experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md).
+
+- [ ] Lay out a ROM block whose adders serve several experts. It decides whether the model fits: without sharing it takes over 1,900 mm²
+- [ ] Bring everything that holds weights or conversations to 700 mm² or less, so that about 100 mm² is left for the rest
+- [ ] A weight format this hardware can compute, with its quality measured on this model: ternary digits, and scale factors for groups of weights
+- [ ] Record which experts are used together, by running the model. Usage per expert is known, pairs and paths are not. This decides which experts may share adders
+- [ ] Ops: linear attention with a state (Gated DeltaNet), sparse attention, low-rank mixing of residual branches, top-8 routing
+- [ ] Token embedding, n-gram table (20 billion parameters, read and never multiplied) and possibly rarely used experts in memory outside the chip
+- [ ] Rows per bit line and sharing chosen per matrix by the compiler (`OPT-06`, `OPT-09`)
+- [ ] One whole layer, bit-exact against the golden model in simulation
+
+**Exit:** every block of the chip laid out, together within one die, and the model generating text in simulation, bit-exact against the golden model. A fabricated chip is a separate decision that needs a commercial process.
+
 ## Phase III: Frontier architectures
 
 Industrial scale. Realistically needs funding and commercial process access.
@@ -137,8 +154,8 @@ These run alongside the phases and produce results in their own right.
 
 Ideas that are interesting but not scheduled:
 
-- Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile. The measured trade is a quarter of the area for six times the energy per use ([experiments/rom-block](experiments/rom-block/README.md))
-- Sharing one ROM readout among experts that are rarely active together
+- Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile. The measured trade is a quarter of the area for six times the energy per use ([experiments/rom-block](experiments/rom-block/README.md)). It does not pay for Qwen4-35B on one die, which is short of area and not of energy ([experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md#which-experts-are-used))
+- Several activation bits, or whole activations, per row read: products made once per input and selected by the weight, as in Taalas's patent ([docs/related-work.md](docs/related-work.md#taalas)). Speed, for wider adders and more wires
 - Several activation bits per clock instead of one (digit-serial), as a width between bit-serial and fully parallel. Shared sums of two save nothing on one-bit values and more on wider ones ([experiments/sharing-scale](experiments/sharing-scale/README.md))
 - Sharing sums only within groups of about 128 neurons. Beyond that the wires cost more than the adders saved ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md))
 - ROM rows that hold the sum of a few weights instead of one weight, so that fewer bits reach the adders. The adders take most of a ROM block's energy ([experiments/rom-block](experiments/rom-block/README.md#what-would-change-the-answer))

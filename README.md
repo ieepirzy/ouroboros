@@ -79,7 +79,7 @@ pytest -q                        # includes bit-exact simulation of the generate
 | [docs/requirements.md](docs/requirements.md) | Numbered requirements (`CMP`, `OPT`, `NUM`, `VER`, …) and the phase each one belongs to |
 | [docs/verification.md](docs/verification.md) | Golden model, bit-exact checking, equivalence, fault injection, measurement |
 | [docs/toolchain.md](docs/toolchain.md) | The free and open-source EDA tools ouroboros builds on |
-| [ROADMAP.md](ROADMAP.md) | Phases, milestones and research tracks |
+| [ROADMAP.md](ROADMAP.md) | Phases, research tracks, and the milestone of [Qwen4-35B on one chip](ROADMAP.md#milestone-qwen4-35b-on-one-chip) |
 
 ## Contributing
 

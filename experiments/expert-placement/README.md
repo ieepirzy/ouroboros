@@ -75,7 +75,7 @@ Turning the ROM depth dial instead, with no experts promoted:
 
 ## What is not modelled
 
-- **Real routing.** Everything above depends on how concentrated real workloads are. That needs a routing trace from a real model.
+- **Real routing.** Everything above depends on how concentrated real workloads are. That needs a routing trace from a real model. Since then: [usage per expert of Qwen4-35B-A3B](../qwen4-on-a-chip/README.md#which-experts-are-used), which is not concentrated on broad text. Which experts are used together is still open.
 - **Energy.** Promotion may pay in energy per token even where it does not pay in speed, since energy follows how often a weight is used, not the slowest expert. Not modelled.
 - Time for attention scores, KV cache access, expert routing, and hops between dies.
 - GLM-5.4's loop (28 layers run twice). The model uses 78 layer steps, not 106.
