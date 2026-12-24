@@ -128,6 +128,35 @@ pytest test_block.py     # mistakes made on purpose in the shared hardware, all 
 
 The simulation runs every matrix in turn against its own golden result, straight after another one, from arrays whose outputs are unknown at power-up. The placed gates of the two blocks with 16 matrices were simulated too, two of their matrices each, with and without delays.
 
+## Whole activations at once
+
+Added on 2026-12-24. The blocks above take one activation bit per clock, so an 8-bit product reads every row 8 times. With `--take 8` each row is read once, and every weight meets the whole activation: gates in front of the adders pick x, its inverse or 0. The array stays the same. 64 neurons, ternary weights:
+
+| Inputs | Rows | Matrices | µm² per weight | One clock | One product, against one bit per clock | Energy per weight and 8-bit activation |
+|---|---|---|---|---|---|---|
+| 2,048 | 256 | 1 | 0.0420 | 1.11 ns | 10× faster, 1.8× the area | 53 fJ, not 126 |
+| **2,048** | **256** | **16** | **0.0150** | 1.05 ns | **8.8× faster, 1.12× the area** | **65 fJ**, not 198 |
+| 512 | 256 | 16 | 0.0160 | 0.84 ns | 8.4× faster, 1.10× the area | 93 fJ, not 302 |
+| 2,048 | 64 | 1 | 0.1115 | 1.41 ns | about 10× faster, 2.9× the area | 41 fJ, not 62 |
+
+The one-bit block with 64 rows has 2,560 inputs, so the last comparison is rough.
+
+- **Where matrices share adders, speed is nearly free.** The adders grow about five times, but they are a small part of such a block.
+- **It takes less energy too**, 1.5 to 3.3 times. A word line now falls once per activation, not once per activation bit that is 1. An activation of 0 no longer saves a read, so real activations will move these numbers. These are uniform between 0 and 255.
+- **It makes the heat denser**, because the same work is done sooner. Busy without a break at their own clocks, the blocks alone make 4.1 to 4.4 W/mm², the shared ones 1.0 and 1.7.
+- **Wiring sets the clock with 64 rows.** 32 weights per neuron and clock use 70% of the tracks, and the clock goes from 1.17 ns placed to 1.41 routed. With 8 weights this does not happen.
+- **A clock that never stops would cost more than the work.** The clock tree of these blocks alone takes 0.10 to 0.40 W/mm² at 1 GHz, busy or not. Registers add to that. Nothing here switches it off yet.
+
+```sh
+python block.py --take 8 --rows 256 --inputs 2048 --utilization 85 --period-ns 1.1 --max-layer M9
+python block.py --take 8 --rows 256 --inputs 2048 --share 16 --utilization 62 --period-ns 1.1 --max-layer M9
+python block.py --take 8 --rows 256 --inputs 512 --share 16 --utilization 85 --period-ns 1.1 --max-layer M9
+python block.py --take 8 --rows 64 --inputs 2048 --utilization 76 --period-ns 1.1 --max-layer M9
+python energy.py out/<case>       # for each
+```
+
+Checked as above: every matrix against its golden result before mapping, one or two random products on the placed gates, with and without delays, and mistakes made on purpose. Three things differ. In the largest shared block the clock reaches some arrays with 162 ps edges, a little beyond the 154 we simulated in SPICE. The gates were simulated at a 4 ns clock, so the clocks above rest on timing analysis. And the registers start from known values, all 0 in one run and all 1 in the other, because the simulator kept one sign bit unknown that does not depend on its start. 2 and 4 bits at once also work, but are not laid out.
+
 ## What would change the answer
 
 The lever is the number of bits each weight sends to the adders. One way to pull it, not tried here: let a ROM row hold the *sum* of a few weights instead of one weight. The activation bits of four inputs pick one of 15 rows, and what comes out is their sum of four weights in 4 bits, not 8 bits to be added. By count that halves the adders, but the array grows at least 7.5 times, which would about double the block. Pairs of weights save a quarter of the adders for 2.25 times the array. Whether either pays is open.
