@@ -252,6 +252,21 @@ def measure(xyce: str, work: Path, name: str, **kw) -> dict[str, float]:
     return out
 
 
+def leakage(xyce: str, work: Path) -> float:
+    """Current through a transistor of the array while its word line is low and its bit line charged, in nA."""
+    deck = [
+        "* one transistor that is off",
+        ".include models.pm",
+        ".options device temp=25",
+        f"vb b 0 {VDD}",
+        f"m1 b 0 0 0 {NMOS.format(FINS)}",
+        ".tran 1p 100p",
+        ".print tran format=csv i(vb)",
+        ".end",
+    ]
+    return -simulate(xyce, work, "leakage", "\n".join(deck) + "\n")["I(VB)"][-1] * 1e9
+
+
 def against_library(xyce: str, work: Path, platform: Path) -> None:
     """The inverter's delays at four points of the library's own table. That came from other models of the same cell."""
     library = (platform / "lib/NLDM/asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib").read_text()
@@ -322,6 +337,8 @@ def main() -> None:
                 strict=True,
             )
         )
+    off = leakage(a.xyce, a.work)
+    print(f"a transistor that is off: {off:.4f} nA", flush=True)
     out = json.loads(a.out.read_text()) if a.out.exists() else {}
     for rows in a.rows:
         slowest = [done[rows, "slowest", load] for load in LOADS]
@@ -347,6 +364,7 @@ def main() -> None:
             "fall_fj": steady["bl_fj"] + steady["sense_fj"],
             # In two clocks the line falls once and the output changes twice.
             "change_fj": (2 * (changing["bl_fj"] + changing["sense_fj"]) - (steady["bl_fj"] + steady["sense_fj"])) / 2,
+            "off_pa": off * 1000,  # through each transistor on a charged bit line, all the time
         }
         out[str(rows)] = {k: [round(x, 2) for x in v] if isinstance(v, list) else round(v, 2) for k, v in entry.items()}
     a.out.write_text(json.dumps(dict(sorted(out.items(), key=lambda kv: int(kv[0]))), indent=1) + "\n")

@@ -1,7 +1,7 @@
 """Does Qwen4-35B-A3B fit on one die, with every weight in mask ROM?
 
 An estimate, not a layout. Shapes come from the published checkpoint, and area and clock from the ROM blocks laid out in
-../rom-block. The memory for context, the cost of sharing adders and the cost of scale factors are estimates.
+../rom-block. The memory for context and the cost of scale factors are estimates.
 
     python budget.py             # the tables in the README
     python budget.py --share 8   # list the parts with 8 experts on each set of adders
@@ -30,11 +30,35 @@ CLOCK = {rows: clock for rows, _, _, _, clock in LAYOUTS}  # the slowest of each
 PER_READ, PER_NEURON = np.polyfit(
     *zip(*[(n / rows, (total - array) * n) for rows, n, total, array, _ in LAYOUTS if rows == 256], strict=True), 1
 )
-ROM_FJ = 15.7  # per ternary digit and activation bit, 256 rows, 2,560 inputs
+# Laid out with several matrices on one set of adders: (inputs, matrices, µm² of the whole block per weight). 256 rows.
+SHARED = [
+    (512, 4, 2777.7 / 131072),
+    (512, 8, 4333.9 / 262144),
+    (512, 16, 7614.2 / 524288),
+    (2048, 4, 8280.3 / 524288),
+    (2048, 8, 14990.6 / 1048576),
+    (2048, 16, 28182.9 / 2097152),
+]
+SHARED_CLOCK = 1.16  # ns, the slowest of them
+# Merging the matrices adds registers, and gates for each of them, to every weight that is read.
+PER_MERGED, PER_MATRIX = np.linalg.lstsq(
+    np.array([[n / 256, share * n / 256] for n, share, _ in SHARED]),
+    np.array([(total - ARRAY[256]) * n * share - PER_READ * n / 256 - PER_NEURON for n, share, total in SHARED]),
+    rcond=None,
+)[0]
+# Measured on placed gates: fJ per weight and activation bit, by inputs. 256 rows, one matrix or 16 on a set of adders.
+# A narrow matrix pays more, because the running total of a neuron is spread over fewer weights per clock.
+ENERGY = {1: {512: 30.0, 2048: 15.8, 2560: 15.7}, 16: {512: 37.7, 2048: 24.8}}
+JOULES = {
+    share: np.polyfit([256 / n for n in measured], [fj * 1e-15 for fj in measured.values()], 1)
+    for share, measured in ENERGY.items()
+}
+# A bit line is charged even when nothing is read, and every transistor on it leaks: 0.0504 nA at 0.7 V and 25 °C, from
+# ../rom-block/read.py. 60% of the ternary weights have one. Drivers and logic leak too and are not counted.
+LEAK_W = 0.6 * 0.0504e-9 * 0.7
 LOGIC_UM2 = 0.156  # per ternary weight, logic shared for energy
 
 # Estimates.
-SELECT = 0.131 / 2 / 0.88  # µm² per bit line to pick one expert's: half an AO22 gate, 88% fill
 GROUP, SCALE_BITS = 128, 8  # one 8-bit scale factor per 128 weights, as in T-Qwen4
 SRAM_MIB_PER_MM2 = 24.7 / 8  # WikiChip's estimate for TSMC N7
 CONTEXT = 8192
@@ -56,12 +80,19 @@ class Matrix:
 
     @property
     def mm2(self) -> float:
-        cells = self.digits + SCALE_BITS / GROUP
-        select = 2 * SELECT / self.rows if self.share > 1 else 0
-        neuron = self.digits * (PER_READ * self.inputs / self.rows + PER_NEURON)
+        cells, read = self.digits + SCALE_BITS / GROUP, self.inputs / self.rows
+        neuron = self.digits * (PER_READ * read + PER_NEURON)
         neuron += PER_NEURON  # one more running total, to apply the scale factors and join the digits
-        per_output = self.inputs * cells * (ARRAY[self.rows] + select) + neuron / self.share
+        if self.share > 1:
+            neuron += cells * read * (PER_MERGED + PER_MATRIX * self.share)
+        per_output = self.inputs * cells * ARRAY[self.rows] + neuron / self.share
         return per_output * self.outputs * self.copies / 1e6
+
+    @property
+    def joules(self) -> float:
+        """Energy to use every weight once. Scale factors are not counted."""
+        per_bit = np.polyval(JOULES[16 if self.share > 1 else 1], self.rows / self.inputs)
+        return self.weights * self.digits * BITS * per_bit
 
 
 ALWAYS = [
@@ -105,15 +136,17 @@ def mm2(parts: list[Matrix]) -> float:
     return sum(part.mm2 for part in parts)
 
 
-def turns(p: np.ndarray, share: int, tokens: int = 2000, seed: int = 0) -> float:
-    """Mean number of turns a layer needs when experts that share adders must wait for each other.
+def turns(p: np.ndarray, share: int, tokens: int = 2000, seed: int = 0) -> np.ndarray:
+    """How often a layer needs 0, 1, 2, ... turns when experts that share adders must wait for each other.
 
     Each expert is chosen as often as in the data. Which ones are chosen *together* is not in the data, so here it is
     random. Groups are formed by usage: the hottest experts go to different groups.
     """
+    often = np.zeros(PER_TOKEN + 2)
     if share == 1:
-        return 1.0
-    rng, groups, total = np.random.default_rng(seed), EXPERTS // share, 0.0
+        often[1] = 1
+        return often
+    rng, groups = np.random.default_rng(seed), EXPERTS // share
     for use in p:
         rank = np.argsort(np.argsort(-use))
         lap, place = np.divmod(rank, groups)
@@ -126,18 +159,25 @@ def turns(p: np.ndarray, share: int, tokens: int = 2000, seed: int = 0) -> float
         np.add.at(count, (np.nonzero(chosen)[0], group[order][chosen]), 1)
         if not (abs(count.sum(1) - PER_TOKEN) <= 1).all():
             raise SystemExit("the sampler did not choose 8 experts per token")
-        total += count.max(1).mean()
-    return total / len(p)
+        often += np.bincount(count.max(1), minlength=len(often)) / tokens / len(p)
+    return often
 
 
-def token_us(turns_: float, mixing_rows: int = 256) -> float:
+def mean(often: np.ndarray) -> float:
+    return often @ np.arange(len(often))
+
+
+def token_us(often: np.ndarray, mixing_rows: int = 256, share: int = 16) -> float:
     """Time for one token to pass through the model, matrix products only.
 
     In each layer nine products wait for each other: mix (2), attention in and out, mix (2), router, expert up and down.
-    A further turn adds one product, not two, because up and down can overlap.
+    A further turn adds one product, not two, because up and down can overlap. The shared expert runs beside the others
+    on hardware of its own, so a layer never takes less than its two products.
     """
     product = {rows: rows * BITS * clock / 1000 for rows, clock in CLOCK.items()}
-    layer = 4 * product[mixing_rows] + (4 + turns_) * product[256]
+    expert = 256 * BITS * (SHARED_CLOCK if share > 1 else CLOCK[256]) / 1000
+    experts_ = often @ np.maximum((1 + np.arange(len(often))) * expert, 2 * product[256])
+    layer = 4 * product[mixing_rows] + 3 * product[256] + experts_
     return LAYERS * layer + 2 * product[mixing_rows] + 2 * product[256]  # and a last mix, n-gram features, output head
 
 
@@ -155,6 +195,10 @@ def check() -> None:
     for rows, n, total, array, _ in LAYOUTS:
         fit = array + (PER_READ * n / rows + PER_NEURON) / n
         print(f"  {rows:4} rows, {n:4} inputs: laid out {total:.4f} µm² per weight, formula {fit:.4f}")
+    for n, share, total in SHARED:
+        outside = PER_NEURON + n / 256 * (PER_READ + PER_MERGED + PER_MATRIX * share)
+        fit = ARRAY[256] + outside / n / share
+        print(f"  {share:4} matrices of {n:4} inputs: laid out {total:.4f} µm² per weight, formula {fit:.4f}")
 
 
 def main() -> None:
@@ -178,13 +222,17 @@ def main() -> None:
         area = mm2(experts(share))
         total = area + always + state + keys
         waits[share] = {name: turns(use, share) for name, use in usage.items()}
-        row = " ".join(f"{value:12.2f}" for value in waits[share].values())
+        row = " ".join(f"{mean(often):12.2f}" for often in waits[share].values())
         print(f"{share:<13}{area:<10.0f}{total:<12.0f}{DIE_MM2 - total:<11.0f}{row}")
 
     print("\nOne conversation, matrix products only (tokens/s), turns as for the first text")
     for share, by_text in waits.items():
         wait = next(iter(by_text.values()))
-        now, shallow, ideal = token_us(wait), token_us(wait, 64), token_us(1)
+        now, shallow, ideal = (
+            token_us(wait, share=share),
+            token_us(wait, 64, share),
+            token_us(np.eye(PER_TOKEN + 2)[1], share=share),
+        )
         speeds = f"{1e6 / now:5.0f}, no waiting {1e6 / ideal:5.0f}, mixing at 64 rows {1e6 / shallow:5.0f}"
         print(f"  {share:2} per set: {speeds}")
     mixing = [m for m in ALWAYS if m.name.startswith("Mixing before")]
@@ -203,9 +251,11 @@ def main() -> None:
         print(f"    a token then uses {away:.0f} of its 320 experts from there, {megabytes:.0f} MB ({name})")
 
     used = sum(m.weights * m.digits for m in ALWAYS)
-    routed = sum(m.weights * m.digits for m in experts(1)) * PER_TOKEN / EXPERTS
-    joules = (used + routed) * BITS * ROM_FJ * 1e-15
-    print(f"\nEnergy {joules * 1e3:.2f} mJ per token, {routed / (used + routed):.0%} of it in the routed experts")
+    everywhere = sum(m.joules for m in ALWAYS)
+    joules = everywhere + sum(m.joules for m in experts(16)) * PER_TOKEN / EXPERTS
+    print(f"\nEnergy {joules * 1e3:.2f} mJ per token, {1 - everywhere / joules:.0%} of it in the routed experts")
+    held = sum(m.weights * (m.digits + SCALE_BITS / GROUP) for m in ALWAYS + experts(16))
+    print(f"The arrays leak {held * LEAK_W:.1f} W, busy or not")
     print(f"Always-used weights in logic: {used * LOGIC_UM2 / 1e6:.0f} mm²")
     for name in BROAD:
         hot = covered(usage[name], hottest(usage[name], 8))

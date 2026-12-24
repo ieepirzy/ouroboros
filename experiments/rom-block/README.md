@@ -98,6 +98,36 @@ As an estimate for the 2.08 billion ternary weights of BitNet b1.58 2B4T, counti
 - **ROM if the model does not fit, or is mostly idle.** A die of 815 mm² holds about 5 billion weights in logic if nothing else is on it, and 21 billion in 64-row ROM.
 - **Mixture-of-experts models want both.** An expert that is rarely used takes area all the time and energy only when it runs. That is an inference. [expert-placement](../expert-placement/README.md) is a first model of it, with made-up usage. For a model that barely fits on its die it does not hold: there, [ROM for everything](../qwen4-on-a-chip/README.md) is the better use of the area.
 
+## Several matrices on one set of adders
+
+Added on 2026-12-24. A model with experts uses few of them at a time, so most adders above would stand idle. With `--share N`, N matrices have their own arrays and take turns on one set of adders and running totals. Shapes are those of an expert of [Qwen4-35B-A3B](../qwen4-on-a-chip/README.md): 512 or 2,048 inputs, 256 rows, 64 neurons.
+
+| Inputs | Matrices | µm² per weight | Of it arrays | One clock |
+|---|---|---|---|---|
+| 512 | 1 | 0.0453 | 26% | 1.05 ns |
+| 512 | 4 | 0.0212 | 55% | 0.80 ns |
+| 512 | 8 | 0.0165 | 70% | 0.84 ns |
+| **512** | **16** | **0.0145** | 80% | 0.88 ns |
+| 2,048 | 1 | 0.0233 | 50% | 1.39 ns |
+| 2,048 | 4 | 0.0158 | 73% | 1.05 ns |
+| 2,048 | 8 | 0.0143 | 81% | 0.98 ns |
+| **2,048** | **16** | **0.0134** | 86% | 1.16 ns |
+
+- **16 matrices on one set of adders take 1.7 to 3.1 times less area per weight.** The array alone is 0.0116 µm², so little is left to gain beyond that.
+- **Merging costs an OR, not a selector.** The arrays not in use get no clock and give zeros. When another matrix takes over, the one before is read once more with every activation at zero, which clears its outputs. That overlaps with the first read of the new one and costs no time.
+- **It is faster than one matrix alone**, because a register now stands between the arrays and the adders. The cells allow the clocks above, and the shared blocks with 512 inputs about 0.77 ns if asked for it. The arrays were only simulated at 1.1 ns, with 0.5 ns to charge the bit lines, so nothing here shows that they work faster than that.
+- **It costs energy.** Per weight and activation bit, 16 matrices take 24.8 fJ with 2,048 inputs and 37.7 with 512. One matrix alone takes 15.8 and 30.0. More than half of the difference is the added registers and their clock, most of the rest the gates that merge. The heat is spread over more area: 0.45 and 0.63 W/mm² at 1 GHz, against 2.6 for one matrix alone.
+- **Wiring decides whether it fits.** At first the large block did not route. Synthesis had merged arrays that stand far apart, and cells could not move between the channels. Now neighbours are merged first, and a band of cells across the middle joins the channels.
+
+```sh
+python block.py --rows 256 --inputs 512 --share 16 --utilization 85 --period-ns 1.1 --max-layer M9
+python block.py --rows 256 --inputs 2048 --share 16 --utilization 62 --period-ns 1.1 --max-layer M9
+# the others: 512 inputs, 4 and 8 matrices at 85 and 88; 2,048 inputs, 4 and 8 matrices at 82 and 72
+pytest test_block.py     # mistakes made on purpose in the shared hardware, all noticed; needs only Icarus
+```
+
+The simulation runs every matrix in turn against its own golden result, straight after another one, from arrays whose outputs are unknown at power-up. The placed gates of the two blocks with 16 matrices were simulated too, two of their matrices each, with and without delays.
+
 ## What would change the answer
 
 The lever is the number of bits each weight sends to the adders. One way to pull it, not tried here: let a ROM row hold the *sum* of a few weights instead of one weight. The activation bits of four inputs pick one of 15 rows, and what comes out is their sum of four weights in 4 bits, not 8 bits to be added. By count that halves the adders, but the array grows at least 7.5 times, which would about double the block. Pairs of weights save a quarter of the adders for 2.25 times the array. Whether either pays is open.
@@ -115,6 +145,8 @@ A lower supply voltage would help both about equally, so it does not change the 
 
 - **Only the array of weights is drawn.** Word-line drivers, precharge, latches and timing are library cells whose area is counted, at 90% fill. They sit beside the array as empty space of the right size.
 - **The array's wires are not extracted.** Their capacitance and resistance per micrometre come from the same layers inside extracted library cells.
+- **SPICE reads with a sharp clock edge.** In the largest shared block the clock reaches some arrays with a slow one, 129 ps from 10 to 90%, against 12 in SPICE. In the others it is 34 at most. With 154 ps a read is about 28 ps later than the timing tables say, and inputs must hold longer than the 30 ps we ask for. The layouts have that much to spare, but nothing enforces it.
+- **The arrays leak**, about 0.35 µW each at 25 °C, whether they are read or not. That is little next to a busy block and a lot in a chip where most blocks wait. The energies above leave it out.
 - **SPICE runs at the typical corner only.** The latch opens after a fixed number of gate delays. A real chip needs margin for variation there, which costs speed. With 16 rows the latch opens about 1 ps before the slowest bit line settles, so that one has none.
 - Global routing with no overflow on M2 to M9, as for the best logic blocks. Detailed routing was not run. We did not search for the densest fill that still fits, so somewhat denser ROM blocks may.
 - Random weights, one placement per case, and a predictive library that no foundry has.
