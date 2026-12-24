@@ -112,9 +112,9 @@ Autoregressive generation with a small language model, starting at millions of p
 
 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) with all of its layers on one full-size die (815 mm², 7 nm class). It is a current open model with 256 experts per layer, so it tests what Phase III needs at a size where one die is within reach. It sits between the phases: it needs the op library and the ROM backend of Phase II, and the first items of Phase III.
 
-**Where it stands.** On paper the weights and one conversation take 810 mm² in mask ROM, if 16 experts share each set of adders and weights are stored in about two bits. That leaves no room for the rest of the chip. The budget, its levers and its limits are in [experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md).
+**Where it stands.** The weights and one conversation take an estimated 833 mm² in mask ROM, if 16 experts share each set of adders and weights are stored in about two bits. That is 18 mm² too much before the rest of the chip. Three known changes would bring it to about 650, two of them at a cost in quality that is not measured. The budget, its levers and its limits are in [experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md).
 
-- [ ] Lay out a ROM block whose adders serve several experts. It decides whether the model fits: without sharing it takes over 1,900 mm²
+- [x] Lay out a ROM block whose adders serve several experts. It decides whether the model fits: without sharing it takes over 1,900 mm². [Done](experiments/rom-block/README.md#several-matrices-on-one-set-of-adders) with 4, 8 and 16 experts, 1 to 5% larger than estimated
 - [ ] Bring everything that holds weights or conversations to 700 mm² or less, so that about 100 mm² is left for the rest
 - [ ] A weight format this hardware can compute, with its quality measured on this model: ternary digits, and scale factors for groups of weights
 - [ ] Record which experts are used together, by running the model. Usage per expert is known, pairs and paths are not. This decides which experts may share adders
