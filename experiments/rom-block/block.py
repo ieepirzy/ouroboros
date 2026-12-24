@@ -606,7 +606,7 @@ def testbench(
 
 
 def results(log: str) -> list[int]:
-    return [int(line[2:], 16) for line in log.splitlines() if line.startswith("y ") and "x" not in line[2:]]
+    return [int(line[2:], 16) for line in log.splitlines() if line.startswith("y ") and "x" not in line.lower()]
 
 
 def main() -> None:

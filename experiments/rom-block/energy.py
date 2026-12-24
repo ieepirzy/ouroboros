@@ -26,12 +26,18 @@ from power import fold_wires, input_wires  # noqa: E402
 CLOCK_PS, VOLTS = 4000, 0.7
 
 
-def inside_arrays(w: np.ndarray, x: np.ndarray, rows: int, array: dict) -> dict[str, float]:
-    """Joules per clock inside the arrays while they read the activations x, a row per clock for bit after bit."""
-    columns = w.shape[1] // rows
+def inside_arrays(w: np.ndarray, x: np.ndarray, rows: int, array: dict, take: int = 1) -> dict[str, float]:
+    """Joules per clock inside the arrays while they read the activations x, a row per clock for bit after bit.
+
+    If a read is for several bits, every row is read, whatever its activation.
+    """
+    columns, passes = w.shape[1] // rows, BITS // take
     before, falls, changes = np.zeros((2, len(w), columns), bool), 0, 0
-    planes = (x[:, None] >> np.arange(BITS) & 1).reshape(columns, rows, BITS)
-    for bit in range(BITS):
+    if take == 1:
+        planes = (x[:, None] >> np.arange(BITS) & 1).reshape(columns, rows, BITS)
+    else:
+        planes = np.ones((columns, rows, passes), int)
+    for bit in range(passes):
         for row in range(rows):
             part = w[:, row::rows] * planes[:, row, bit]
             ones = np.stack([part > 0, part < 0])
@@ -41,7 +47,7 @@ def inside_arrays(w: np.ndarray, x: np.ndarray, rows: int, array: dict) -> dict[
     active = planes.sum()
     control = active * array["active_fj"] + (planes.size - active) * array["idle_fj"]
     lines = falls * array["fall_fj"] + changes * array["change_fj"]
-    return {"Array_control": control * 1e-15 / (BITS * rows), "Bit_lines": lines * 1e-15 / (BITS * rows)}
+    return {"Array_control": control * 1e-15 / (passes * rows), "Bit_lines": lines * 1e-15 / (passes * rows)}
 
 
 def main() -> None:
@@ -81,12 +87,12 @@ def main() -> None:
     (out / "delays.sdf").write_text(re.sub(rf'^\(CELL \(CELLTYPE "{name}"\).*?^\)\)\)\n', "", sdf, flags=re.M | re.S))
     netlist = (out / "gates.v").read_text()
     y_bits = int(re.search(r"^ *output \[(\d+):0\] y;", netlist, re.M)[1]) + 1
-    share = result.get("share", 1)
+    share, take = result.get("share", 1), result.get("take", 1)
     # The first vector flushes the registers.
     x = np.random.default_rng(3).integers(0, 1 << BITS, size=(2, w.shape[1] // share))
     chosen = [0, share - 1] if share > 1 else None
-    reads = BITS * rows
-    words = stimulus(x, rows, chosen)
+    reads = BITS // take * rows
+    words = stimulus(x, rows, chosen, take)
     wires = input_wires(report, words[reads - 1 :])
     used = [expert(w, rows, share, e) for e in chosen or [0, 0]]
     expected = [pack(row @ weights.T, y_bits // neurons) for row, weights in zip(x, used, strict=True)]
@@ -97,6 +103,12 @@ def main() -> None:
     falling = register.replace("posedge", "negedge")
     registers += "".join(falling.replace("DFFHQNx1", f"DFFLQNx{k}") for k in (1, 2, 3))
     registers += falling.replace("DFFHQNx1", "DFFLQx4").replace("QN", "Q").replace("not (", "buf (")
+    if take > 1:
+        # Registers start unknown. That is too strict here: where a new total starts, mapped logic can have the form
+        # old & 1 | ~old & 1, which a simulator does not see is 1. So they are set, all to 0 in one run and all to 1 in
+        # the other, once the clock's first level has passed its buffers, which counts as an edge. The simulation before
+        # mapping starts from unknown registers.
+        registers = registers.replace("reg q;", f"reg q; initial #{CLOCK_PS // 4} q = `START;")
     text = "\n".join(f.read_text() for f in sorted((library / "verilog").glob("*.v")))
     models.write_text("`timescale 1ps/1ps\n" + re.sub(r"`timescale.*", "", text) + registers + MODELS)
 
@@ -123,6 +135,7 @@ def main() -> None:
                 delay,
                 chosen and chosen[-len(vectors) :],
                 share,
+                take,
             )
         )
         command = [
@@ -130,6 +143,7 @@ def main() -> None:
             "-g2012",
             "-gspecify" if delays else "-gno-specify",
             f"-DROM_DELAY={int(delays)}",
+            f"-DSTART={int(delays)}",
             "-s",
             "tb",
             "-o",
@@ -165,11 +179,11 @@ def main() -> None:
     names = ("glitch_free", "with_glitches")
     with ThreadPoolExecutor(2) as pool:
         runs = dict(zip(names, pool.map(joules_per_clock, names), strict=True))
-    inside = inside_arrays(used[1], x[1], rows, array)
+    inside = inside_arrays(used[1], x[1], rows, array, take)
     for r in runs.values():
         r["Array_output_wires"] = r.pop("Macro")
         r.update(inside, Input_wires=wires)
-    per_clock = neurons * result["arrays"] // share
+    per_clock = neurons * result["arrays"] // share * take
     energy = {k: sum(r.values()) / per_clock * 1e15 for k, r in runs.items()}
     print(
         json.dumps(
