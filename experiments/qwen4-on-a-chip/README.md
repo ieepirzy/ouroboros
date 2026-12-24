@@ -1,8 +1,8 @@
 # Experiment: what it takes to put Qwen4-35B-A3B on one chip
 
-Run on 2026-12-24. The target is a [milestone](../../ROADMAP.md#milestone-qwen4-35b-on-one-chip). This is its first budget: how much area, how much time, and what real usage data says about its experts.
+Run on 2026-12-24. The target is a [milestone](../../ROADMAP.md#milestone-qwen4-35b-on-one-chip). This is its first budget: how much area, how much time, and what real data says about its experts.
 
-**The area is an estimate built on layouts, not a layout.** The ROM blocks are [ours](../rom-block/README.md), laid out in ASAP7, a predictive 7 nm library. The usage data is real.
+**The area is an estimate built on layouts, not a layout.** The ROM blocks are [ours](../rom-block/README.md), laid out in ASAP7, a predictive 7 nm library. The data on experts is real.
 
 **Short answers**
 
@@ -11,12 +11,14 @@ Run on 2026-12-24. The target is a [milestone](../../ROADMAP.md#milestone-qwen4-
 - **Weights must be about two bits.** The budget uses the formats of a published version of this model that is 5.8 points below the original on average over six benchmarks. With 27 levels for the experts too, they alone would take 1,397 mm².
 - **The hottest experts are not hot enough for logic.** On broad text the 8 hottest of 256 do 12 to 15% of the work. In logic they would take 186 mm².
 - **Which experts are hot depends on the text.** The 64 hottest per layer on one broad text do 50% of the expert work there, and 43% on the other.
+- **Which experts are chosen together is not random, and the chip can use that.** We ran the model and recorded its choices. If experts that are often chosen together get different adders, a layer needs 1.63 turns, not 1.98. That makes [32 experts per set](#which-experts-are-used-together) affordable: 39 mm² less, 4% slower.
 
 ## How to run it
 
 ```sh
 python usage.py          # expert usage, from usage.json
 python usage.py --fetch  # read the counters again from Hugging Face, about 2 MB
+python together.py       # which experts may share adders, from together.npz
 python budget.py         # area, time and energy
 
 # the two layouts in the shapes of an expert, about 3 minutes each; setup as in ../rom-block, shared blocks there too
@@ -58,23 +60,24 @@ Where experts share adders, that part is divided among them, and merging their b
 | Experts per set of adders | Experts | Everything | Left of 815 mm² | Turns per layer |
 |---|---|---|---|---|
 | 1 | 1,666 mm² | 1,914 mm² | −1,099 | 1 |
-| 4 | 818 | 1,067 | −252 | 1.25 |
-| 8 | 662 | 911 | −96 | 1.6 |
-| **16** | **584** | **833** | **−18** | **2.0** |
-| 32, more than we have laid out | 545 | 794 | 21 | 2.5 |
+| 4 | 818 | 1,067 | −252 | 1.06 |
+| 8 | 662 | 911 | −96 | 1.23 |
+| **16** | **584** | **833** | **−18** | **1.63** |
+| 32, more than we have laid out | 545 | 794 | 21 | 2.22 |
 
-"Everything" adds 212 mm² for the weights every token uses, and 36 mm² of SRAM for one conversation of 8,192 tokens. If two of a token's 8 experts are in the same group, one waits. "Turns" is how often that happens on broad text, if which experts are chosen together is random.
+"Everything" adds 212 mm² for the weights every token uses, and 36 mm² of SRAM for one conversation of 8,192 tokens. If two of a token's 8 experts are in the same set, one waits. "Turns" is [measured](#which-experts-are-used-together), with the best sets we found.
 
 What would make room, from the 833 mm²:
 
 | Lever | Saves | Price |
 |---|---|---|
-| Leave the less used half of the experts outside the chip | 292 mm² | On broad text a token needs 66 to 77 of its 320 experts from there, about 50 MB. They also need hardware that can compute any expert |
+| Leave the less used half of the experts outside the chip | 292 mm² | A token needs 66 to 85 of its 320 experts from there, 50 to 60 MB. They also need hardware that can compute any expert |
 | Every expert ternary, none with five levels | 82 mm² | Quality, not measured |
 | Nine levels, not 27, for what every token uses | 63 mm² | Quality, not measured |
 | Keep the conversation outside the chip | 36 mm² | A fast memory interface |
+| 32 experts per set, not 16 | 39 mm² | 4% of the speed. Not laid out yet |
 
-The last three together leave about 160 mm² for the rest of the chip.
+Ternary experts, nine levels and the conversation outside leave about 160 mm² for the rest of the chip.
 
 ## Which experts are used
 
@@ -98,17 +101,37 @@ Share of all expert uses that goes to the hottest experts of each layer. Now cho
 
 - **Usage is uneven everywhere, and how uneven depends on the text.** The hottest 8 do between 12 and 47% of the work.
 - **A chip built for one kind of text could use this. A general one gains little.** [expert-placement](../expert-placement/README.md) came to the same conclusion with made-up usage.
-- **Logic does not pay here at all.** Weights in ROM take about 1.3 mJ per token, 1.2 W at 900 tokens per second. The experts are 21% of that. The arrays also leak about 1 W at 25 °C, busy or not. Logic saves energy, and this chip is short of area.
+- **Logic does not pay here at all.** Weights in ROM take about 1.3 mJ per token, 1.2 W at 920 tokens per second. The experts are 21% of that. The arrays also leak about 1 W at 25 °C, busy or not. Logic saves energy, and this chip is short of area.
 - **The split that does pay is ROM or outside memory**, not logic or ROM. It is the first lever above.
 
-**Which experts are used together is not in this data.** It bounds what knowing it can bring: with 16 experts per set, waiting costs 5% of the speed of one conversation. Perfect grouping could win that back, and a grouping blind to real patterns could lose more. A chip that serves many conversations at once would feel it more, because the adders of the experts become the bottleneck.
+## Which experts are used together
+
+Published usage does not say which experts are chosen for the same token, so we ran the model and recorded it: 73,728 tokens, all 40 layers, 8 experts each. Six kinds of text, 12,288 tokens of each: Wikipedia in English, Finnish and Chinese, code, mathematics with solutions, and chat.
+
+Experts that share adders should rarely be chosen together. `together.py` counts, for every two experts of a layer, how many tokens use both. Then it swaps experts between sets as long as that leaves fewer such pairs inside a set. Every expert of a layer has the same shape, so this changes what is in the ROM and nothing else.
+
+Turns per layer, on tokens the sets were not learned from:
+
+| Experts per set | Sets only balanced by use | Sets with few pairs | The same, on a kind of text not learned from |
+|---|---|---|---|
+| 4 | 1.25 | 1.06 | 1.11 |
+| 8 | 1.55 | 1.23 | 1.33 |
+| **16** | **1.98** | **1.63** | **1.76** |
+| 32 | 2.53 | 2.22 | 2.32 |
+
+- **Choices are far from random, and it pays to know them.** Random co-activation, which this budget assumed before, is right for sets that ignore it: 2.0 at 16 per set. Sets that use it wait a third less.
+- **It holds up on new kinds of text, with some loss.** Each kind was left out once. Chinese loses most: 1.82 turns.
+- **For one conversation this is 904 → 924 tokens per second**, of 955 without any waiting. At 32 per set it is 890. If the experts of a layer finish one token before the next one starts, the turns limit a chip that serves many conversations, and there the gain would be 22%.
+- **There are paths.** The experts of one layer tell 3.4 of the 8 in the next layer. Guessing from overall use gets 0.8. A token also shares 3.8 of its 8 with the token before. Both help a chip that keeps some experts in outside memory.
+
+[`record/record.sh`](record/record.sh) downloads the weights and texts, builds the recorder and runs it. Run again from nothing on the same machine, it gave exactly the same choices for the first 1,024 tokens of each text. `python together.py --trace trace.npz` then learns the sets. The whole recording is 22 MB and not in the repository. `together.npz` has the sets and every 8th token that they were not learned from. [`sources.json`](record/sources.json) lists the texts and their licences.
 
 ## Speed
 
 In each layer nine matrix products wait for each other: two that mix the residual branches, attention in and out, two more that mix, the router, and the expert's two. Each takes 256 rows × 8 bits × 1.4 ns = 2.9 µs. The shared blocks of the experts have a shorter clock, 1.16 ns, which makes it 2.4 µs. The expert that every token uses runs beside them on hardware of its own.
 
-- **About 900 tokens per second for one conversation**, counting matrix products only. T-Qwen4's authors measured 286 on an RTX PRO 6000. HC1 is reported at 17,000 on a model a quarter the size.
-- **Four of the nine are the mixing matrices**, 1% of the weights. With 64 rows they cost 19 mm² more and the chip does about 1,270.
+- **About 920 tokens per second for one conversation**, with 16 experts per set, counting matrix products only. T-Qwen4's authors measured 286 on an RTX PRO 6000. HC1 is reported at 17,000 on a model a quarter the size.
+- **Four of the nine are the mixing matrices**, 1% of the weights. With 64 rows they cost 19 mm² more and the chip does about 1,310.
 - **Feeding activations one bit at a time costs up to a factor of 8.** Taalas's patent describes a way around it, see [related-work](../../docs/related-work.md#taalas).
 
 ## Limits
@@ -117,6 +140,8 @@ In each layer nine matrix products wait for each other: two that mix the residua
 - **Shared blocks hold ternary weights only.** For five and 27 levels the budget repeats them per digit. 32 experts per set continues the trend of 4 to 16.
 - **Blocks are one layout each, 64 neurons**, in a library no foundry has. Matrices with 256, 4,096 and 8,192 inputs are outside what we have laid out.
 - **The power assumes that a block without work has its clock off.** The blocks we laid out have no switch for that yet. If all of them ran, the registers of the expert blocks alone would take up to about 100 W.
+- **The recorded model reads, it does not write.** All six texts were written by others. The long reasoning of the model itself, probably most of what a chip would compute, is not among them.
+- **The recorded weights are T-Qwen4's, not the original's**, with sequences of 1,024 tokens. With another publisher's 2-bit weights 81% of the choices were the same, and sets learned from one did as well on the other. That check is not in this repository.
 - **Not in the area:** attention arithmetic, softmax, norms, control, wiring between blocks, input and output, spare rows, test logic.
 - **Not in the time:** attention itself, moving data between blocks, reading outside memory.
 - SRAM at 24.7 Mib/mm², [WikiChip's estimate](https://fuse.wikichip.org/?p=3398) for TSMC's 7 nm process. The state of linear attention at 16 bits and keys and values at 8 are assumptions.
