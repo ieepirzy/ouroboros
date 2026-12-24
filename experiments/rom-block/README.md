@@ -96,7 +96,7 @@ As an estimate for the 2.08 billion ternary weights of BitNet b1.58 2B4T, counti
 - **ROM with 16 rows has no use.** It saves 30% of the area for five times the energy.
 - **Logic if the model fits on the die and is kept busy.** It does about six times the work of 64-row ROM per watt, and at the heat limit about six times per mm².
 - **ROM if the model does not fit, or is mostly idle.** A die of 815 mm² holds about 5 billion weights in logic if nothing else is on it, and 21 billion in 64-row ROM.
-- **Mixture-of-experts models want both.** An expert that is rarely used takes area all the time and energy only when it runs. That is an inference. [expert-placement](../expert-placement/README.md) is a first model of it, with made-up usage.
+- **Mixture-of-experts models want both.** An expert that is rarely used takes area all the time and energy only when it runs. That is an inference. [expert-placement](../expert-placement/README.md) is a first model of it, with made-up usage. For a model that barely fits on its die it does not hold: there, [ROM for everything](../qwen4-on-a-chip/README.md) is the better use of the area.
 
 ## What would change the answer
 
