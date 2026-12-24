@@ -33,12 +33,20 @@ SHARED = ("the matrix before is not cleared", "nothing is cleared after power-up
 SEVERAL_BITS = {name: MISTAKES[name] for name in (*SHARED, "a matrix has the weights of another")} | {
     "weight -1 counts like 1": ("block.sv", "& ~own", "& own"),
     "weight -1 is off by one": ("block.sv", ".a({n, u})", ".a({2'd0, u})"),
-    "activations meet the weights of the next row": ("block.sv", "held <= waiting", "held <= x[$bits(held) - 1:0]"),
+    "activations meet the weights of the row before": (
+        "block.sv",
+        re.compile(r"(\.x\()(x\[\d+:0\])(\), \.held\(merging\).*?\.x\()merging", re.S),
+        r"\1\2\3\2",
+    ),
     "sums are added one clock early": ("block.sv", "first = firsts[2]", "first = firsts[1]"),
     "arrays get each other's activations": ("block.sv", "own = x[c *", "own = x[(1 - c) *"),
 }
 SEVERAL_PASSES = {
-    "a pass is not shifted enough": ("block.sv", "total >>> 4", "total >>> 3"),
+    "a pass is not shifted enough": (
+        "block.sv",
+        re.compile(r"{4{total\[(\d+)\]}}, total\[\d+:4\]"),
+        r"{3{total[\1]}}, total[\1:3]",
+    ),
     "what the shift drops is lost": ("block.sv", "low <= {total[4 - 1:0], low} >> 4", "low <= 0"),
 }
 CASES = [
@@ -92,7 +100,7 @@ def test_mistake_is_noticed(take: str, mistake: tuple, blocks: dict[str, Path], 
 
 @pytest.mark.parametrize("take", [2, 4, 8])
 def test_sum_of_a_read(take: int, tmp_path: Path) -> None:
-    """The tree alone, for the reads with the largest and smallest sums and for random ones."""
+    """The tree alone, for the reads with the largest and smallest sums and for random ones. It leaves two numbers."""
     columns, rng = 5, np.random.default_rng(take)
     most = (1 << take) - 1
     weights = np.concatenate([rng.integers(-1, 2, (200, columns)), np.repeat([[1], [-1], [-1]], columns, axis=1)])
@@ -100,13 +108,14 @@ def test_sum_of_a_read(take: int, tmp_path: Path) -> None:
     words = np.where(weights > 0, x, np.where(weights < 0, most - x, 0))
     ports = [pack(w, take) | pack(n, 1) << columns * take for w, n in zip(words, weights < 0, strict=True)]
     export_systemverilog(signed_sum(columns, take), tmp_path, "tree")
-    bits = columns * (take + 1)
-    checks = "\n".join(f'    a = {bits}\'d{port}; #1 $display("%0d", q);' for port in ports)
-    q_bits = widths(1, columns, take)[1]
+    bits, half = columns * (take + 1), widths(1, columns, take)[1]
+    show = f'$display("%0d %0d", q[{2 * half - 1}:{half}], q[{half - 1}:0]);'
+    checks = "\n".join(f"    a = {bits}'d{port}; #1 {show}" for port in ports)
     (tmp_path / "tb.v").write_text(
-        f"module tb;\n  reg [{bits - 1}:0] a;\n  wire signed [{q_bits - 1}:0] q;\n  tree dut (.a(a), .q(q));\n"
+        f"module tb;\n  reg [{bits - 1}:0] a;\n  wire [{2 * half - 1}:0] q;\n  tree dut (.a(a), .q(q));\n"
         f"  initial begin\n{checks}\n  end\nendmodule\n"
     )
     subprocess.run(["iverilog", "-g2012", "-o", "tb.vvp", "tb.v", "tree.sv"], cwd=tmp_path, check=True)
     log = subprocess.run(["vvp", "-n", "tb.vvp"], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-    assert [int(line) for line in log.split()] == (weights * x).sum(axis=1).tolist()
+    left = [sum(int(number) for number in line.split()) for line in log.splitlines()]
+    assert left == ((weights * x).sum(axis=1) + (columns << take)).tolist()

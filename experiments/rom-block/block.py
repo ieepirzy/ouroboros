@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 from xdsl.dialects import hw
 from xdsl.dialects.builtin import ModuleOp, StringAttr
-from xdsl.ir import Region
+from xdsl.ir import Region, SSAValue
 
 HERE = Path(__file__).resolve().parent
 LOGIC = HERE.parent / "wide-layer-layout"
@@ -30,10 +30,12 @@ from ouroboros.backend import export_systemverilog  # noqa: E402
 from ouroboros.golden import Layer, QuantizedMLP  # noqa: E402
 from ouroboros.lower import lower_parallel  # noqa: E402
 from ouroboros.lower.layer import Builder, full_adder_module, module_ports  # noqa: E402
-from ouroboros.lower.tree import Columns  # noqa: E402
+from ouroboros.lower.tree import CELL_SUM, Columns  # noqa: E402
 
 BITS = 8
 TOGETHER = 8  # neurons that share control registers
+HOLD_FOR = 16  # neurons that share the registers with whole activations
+IN_TIME = 28  # when a tree should be done, in the units of tree.py, about 22 ps
 NEAR = 4  # arrays whose bit lines are merged first: two rows of two that face each other
 EDGES = {"cell_rise": "rise", "rise_transition": "rise_slew", "cell_fall": "fall", "fall_transition": "fall_slew"}
 CPP, STEP = 0.054, 0.27  # um: gate pitch, height of a row of library cells
@@ -224,31 +226,55 @@ def expert(w: np.ndarray, rows: int, share: int, which: int) -> np.ndarray:
 
 
 def widths(rows: int, columns: int, take: int = 1) -> tuple[int, int]:
-    """Bits of a neuron's total and of the sum of one read."""
+    """Bits of a neuron's total, and of the sum of one read, or of each of the two numbers it is left in."""
+    if take == 1:  # The total is halved after each bit, so it stays below twice one bit's sum.
+        return 1 + math.ceil(math.log2(2 * rows * columns + 1)), 1 + math.ceil(math.log2(columns + 1))
     most = (1 << take) - 1
     # After each pass over the rows the total is shifted down by the bits it took, so it stays below 1 + 1 / most times
     # one pass. With all bits in one pass there is nothing to shift.
     total = rows * columns * (most if take == BITS else most + 1)
-    return 1 + math.ceil(math.log2(total + 1)), 1 + math.ceil(math.log2(columns * most + 1))
+    return 1 + math.ceil(math.log2(total + 1)), math.ceil(math.log2(columns * (2 * most + 1) + 1))
+
+
+class TwoRows(Columns):
+    """An adder tree that stops when two numbers are left.
+
+    A column's last carry comes late. If the next column has to add it, to get from three bits to two, a chain grows
+    through all columns. So where that would take too long, only the other two bits are added.
+    """
+
+    def words(self) -> list[SSAValue]:
+        rows: list[list[SSAValue]] = [[], []]
+        for c, column in enumerate(self.columns):
+            while (waiting := len(column[0]) + len(column[1])) > 2:
+                if waiting == 3 and max(ready for ready, _, _ in column[0] + column[1]) + CELL_SUM > IN_TIME:
+                    self._add_last_two(c, one=False)  # the two that are ready first
+                else:
+                    self._add_with_cell(c)
+            left = [self._pop(column)[1] for _ in range(len(column[0]) + len(column[1]))]
+            for row in rows:
+                row.append(left.pop() if left else self.b.const(0, 1))
+        return [self.b.pack(row, 1) for row in rows]
 
 
 def signed_sum(columns: int, take: int) -> ModuleOp:
     """The adder tree for reads of several activation bits. Its input has a word u per column, and above them a bit n.
 
-    u is x for weight 1, ~x for -1 and 0 for 0, and n says that the weight is -1. Since -x = ~x + 1 - 2**take, the tree
-    adds u + n - n * 2**take of every column.
+    u is x for weight 1, ~x for -1 and 0 for 0, and n says that the weight is -1. Since -x = ~x + 1 - 2**take, the sum
+    is that of u + n + (1 - n) * 2**take over the columns, less 2**take for each. The caller takes those off. What is
+    left is not negative, and comes out as two numbers that are not added yet.
     """
     width = widths(1, columns, take)[1]
-    module_type, block = module_ports([("a", columns * (take + 1))], ("q", width))
+    module_type, block = module_ports([("a", columns * (take + 1))], ("q", 2 * width))
     b = Builder()
-    tree = Columns(b, width, -columns << take, cell=lambda *wires: b.full_adder_cell("mlp_fa", *wires))
+    tree = TwoRows(b, width, cell=lambda *wires: b.full_adder_cell("mlp_fa", *wires))
     for c in range(columns):
         for bit in range(take):
             tree.add_bit(b.extract(block.args[0], c * take + bit, 1), bit, ready=2)  # behind the gates that make u
         negative = b.extract(block.args[0], columns * take + c, 1)
         tree.add_bit(negative, 0)
-        tree.add_bit(negative, take, inverted=True)  # -n = (1 - n) - 1, and the -1 is in the constant
-    total = tree.sum()
+        tree.add_bit(negative, take, inverted=True)
+    total = b.concat(tree.words(), 2 * width)
     block.add_ops([*b.ops, hw.OutputOp([total])])
     module = ModuleOp([full_adder_module("mlp_fa"), hw.HWModuleOp(StringAttr("tree"), module_type, Region(block))])
     module.verify()
@@ -293,8 +319,12 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: 
         )
     each = total + BITS - take
     x_bits = columns * take
+
+    def words(i: int) -> str:
+        return f".x(held[{i // HOLD_FOR * x_bits} +: {x_bits}]), " if take > 1 else ""
+
     adders = "\n".join(
-        f"  neuron neuron{i} (.clk(clk), .shifted(shifted), .p(p{i}_w), .n(n{i}_w), {'.x(held), ' if take > 1 else ''}"
+        f"  neuron neuron{i} (.clk(clk), .shifted(shifted), .p(p{i}_w), .n(n{i}_w), {words(i)}"
         f".first(first[{i // TOGETHER}]), .shift(shift[{i // TOGETHER}]), "
         f".y(y[{(i + 1) * each - 1}:{i * each}]));"
         for i in range(neurons)
@@ -310,9 +340,13 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: 
         state = "output reg first, shift);\n" + (STATE if share == 1 else STATE_LATE)
         gate, comes = GATE, "one clock later the sums are added up. x carries one activation bit"
     else:
+        # What signed_sum leaves to take off, for all rows. If one pass is all, it is where the total starts.
+        less, signs = columns << take, f"{{{take}{{total[{total - 1}]}}}}"
         neuron = NEURON_WORDS.format(
-            columns=columns, take=take, x=x_bits - 1, total=total, top=total - 1, s=s - 1, y=each - 1,
-            shifted="" if take == BITS else f"shift ? total >>> {take} : ",
+            columns=columns, take=take, x=x_bits - 1, total=total, top=total - 1, s=s, y=each - 1,
+            start=(-less * rows if take == BITS else 0) % (1 << total),
+            less="" if take == BITS else f" - {total}'d{less}",
+            shifted="" if take == BITS else f"shift ? {{{signs}, total[{total - 1}:{take}]}} : ",
             low="" if take == BITS else LOW.format(low=BITS - take - 1, take=take, rows=rows),
             y_low="" if take == BITS else ", low",
         )  # fmt: skip
@@ -320,7 +354,13 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: 
         state += STATE_SHIFT if take < BITS else "  assign shift = 1'b0;\n"
         gate = GATE if take < BITS else "  wire shifted = 1'b0;\n"
         comes = f"{2 + (share > 1)} clocks later the sums are added up. x carries {take} activation bits"
-        late = HOLD.format(x=x_bits - 1, shared=HOLD_LATE if share > 1 else HOLD_NOW) + late
+        source = f"x[{x_bits - 1}:0]"
+        if share > 1:
+            late += HOLD_FIRST.format(bits=x_bits, source=source)
+            source = "merging"
+        copies = math.ceil(neurons / HOLD_FOR)
+        late += HOLD.format(top=copies * x_bits - 1, bits=x_bits, last=copies - 1, source=source)
+        merge += HOLD_MODULE
     return (
         f"""{merge}
 {neuron}
@@ -366,7 +406,7 @@ NEURON = """module neuron (input clk, shifted, input [{columns}:0] p, n, input f
   assign y = {{total, low}};
 endmodule
 """
-# For reads of several activation bits. The tree is deep, so there is a register behind it.
+# For reads of several activation bits. The tree is deep, so there is a register behind it, before its last adder.
 NEURON_WORDS = """module neuron (input clk, shifted, input [{columns} - 1:0] p, n, input [{x}:0] x, input first, shift,
                output [{y}:0] y);
   wire [{x}:0] u;
@@ -375,14 +415,15 @@ NEURON_WORDS = """module neuron (input clk, shifted, input [{columns} - 1:0] p, 
     wire [{take} - 1:0] own = x[c * {take} +: {take}];
     assign u[c * {take} +: {take}] = {{{take}{{p[c]}}}} & own | {{{take}{{n[c]}}}} & ~own;
   end endgenerate
-  wire signed [{s}:0] sum;
-  tree tree (.a({{n, u}}), .q(sum));
-  reg signed [{s}:0] added;
-  reg signed [{top}:0] total;
-  wire signed [{top}:0] kept = first ? {total}'sd0 : {shifted}total;
+  wire [{s} - 1:0] a, b;
+  tree tree (.a({{n, u}}), .q({{b, a}}));
+  reg [{s} - 1:0] a_held, b_held;
+  reg [{top}:0] total;
+  wire [{top}:0] kept = first ? {total}'d{start} : {shifted}total;
   always @(posedge clk) begin
-    added <= sum;
-    total <= kept + added;
+    a_held <= a;
+    b_held <= b;
+    total <= kept + a_held + b_held{less};
   end
 {low}  assign y = {{total{y_low}}};
 endmodule
@@ -418,16 +459,19 @@ STATE_SHIFT = """  reg [$bits(firsts) - 1:0] shifts;
 GATE = """  wire shifted;
   ICGx1_ASAP7_75t_R gate (.CLK(clk), .ENA(shift[0]), .SE(1'b0), .GCLK(shifted));
 """
-# The activations of a row wait until the arrays have read its weights.
-HOLD = """  reg [{x}:0] held;
-{shared}"""
-HOLD_NOW = """  always @(posedge clk) held <= x;
+# The activations of a row wait until the arrays have read its weights, and longer if matrices share.
+HOLD_MODULE = """
+// One for every {neurons} neurons. The attribute keeps synthesis from merging them.
+(* keep_hierarchy *)
+module hold #(parameter BITS = 1) (input clk, input [BITS - 1:0] x, output reg [BITS - 1:0] held);
+  always @(posedge clk) held <= x;
+endmodule
+""".replace("{neurons}", str(HOLD_FOR))
+HOLD = """  wire [{top}:0] held;
+  hold #({bits}) holds [{last}:0] (.clk(clk), .x({source}), .held(held));
 """
-HOLD_LATE = """  reg [$bits(held) - 1:0] waiting;
-  always @(posedge clk) begin
-    waiting <= x[$bits(held) - 1:0];
-    held <= waiting;
-  end
+HOLD_FIRST = """  wire [{bits} - 1:0] merging;
+  hold #({bits}) wait_for_merge (.clk(clk), .x({source}), .held(merging));
 """
 # What the matrices that share adders need besides their arrays.
 MERGE = """
