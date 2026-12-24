@@ -117,7 +117,9 @@ Autoregressive generation with a small language model, starting at millions of p
 - [x] Lay out a ROM block whose adders serve several experts. It decides whether the model fits: without sharing it takes over 1,900 mm². [Done](experiments/rom-block/README.md#several-matrices-on-one-set-of-adders) with 4, 8 and 16 experts, 1 to 5% larger than estimated
 - [ ] Bring everything that holds weights or conversations to 700 mm² or less, so that about 100 mm² is left for the rest
 - [ ] A weight format this hardware can compute, with its quality measured on this model: ternary digits, and scale factors for groups of weights
-- [ ] Record which experts are used together, by running the model. Usage per expert is known, pairs and paths are not. This decides which experts may share adders
+- [x] Record which experts are used together, by running the model. [Done](experiments/qwen4-on-a-chip/README.md#which-experts-are-used-together) on six kinds of text: with 16 experts per set of adders a layer needs 1.63 turns, not 1.98
+- [ ] Lay out blocks with 32 experts per set of adders. Estimated to save 39 mm² for 4% of the speed
+- [ ] The same recording on text the model writes itself
 - [ ] Ops: linear attention with a state (Gated DeltaNet), sparse attention, low-rank mixing of residual branches, top-8 routing
 - [ ] Token embedding, n-gram table (20 billion parameters, read and never multiplied) and possibly rarely used experts in memory outside the chip
 - [ ] Rows per bit line and sharing chosen per matrix by the compiler (`OPT-06`, `OPT-09`)

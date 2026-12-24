@@ -11,6 +11,7 @@ import argparse
 from dataclasses import dataclass, replace
 
 import numpy as np
+from together import mean, measured, recorded
 from usage import EXPERTS, LAYERS, PER_TOKEN, covered, hottest, load
 
 DIE_MM2 = 815  # Taalas HC1, close to the largest a lithography machine can expose
@@ -114,6 +115,7 @@ VECTORS, EMBEDDING, NGRAM, DRAFT, VISION = 1_717_376, 508_559_360, 20_480_458_75
 CHECKPOINT = 56_823_261_808
 FIVE_LEVELS = 16.8 / (16.8 + 75.1)  # the share of T-Qwen4's expert weights with levels -2 to 2: two digits
 EXPERT_BITS = 1.69 * (1 - FIVE_LEVELS) + 2.5 * FIVE_LEVELS  # stored bits per expert weight, scale factors included
+HALF = EXPERTS // 2
 BROAD = ("unsloth", "bartowski")  # the two texts that spread their use most evenly
 
 
@@ -136,39 +138,8 @@ def mm2(parts: list[Matrix]) -> float:
     return sum(part.mm2 for part in parts)
 
 
-def turns(p: np.ndarray, share: int, tokens: int = 2000, seed: int = 0) -> np.ndarray:
-    """How often a layer needs 0, 1, 2, ... turns when experts that share adders must wait for each other.
-
-    Each expert is chosen as often as in the data. Which ones are chosen *together* is not in the data, so here it is
-    random. Groups are formed by usage: the hottest experts go to different groups.
-    """
-    often = np.zeros(PER_TOKEN + 2)
-    if share == 1:
-        often[1] = 1
-        return often
-    rng, groups = np.random.default_rng(seed), EXPERTS // share
-    for use in p:
-        rank = np.argsort(np.argsort(-use))
-        lap, place = np.divmod(rank, groups)
-        group = np.where(lap % 2, groups - 1 - place, place)
-        # Systematic sampling in random order: exactly 8 experts per token, each with its own probability.
-        order = np.argsort(rng.random((tokens, EXPERTS)), axis=1)
-        reach = np.cumsum(use[order], axis=1) - rng.random((tokens, 1))
-        chosen = np.ceil(reach) - np.ceil(reach - use[order]) > 0
-        count = np.zeros((tokens, groups), dtype=int)
-        np.add.at(count, (np.nonzero(chosen)[0], group[order][chosen]), 1)
-        if not (abs(count.sum(1) - PER_TOKEN) <= 1).all():
-            raise SystemExit("the sampler did not choose 8 experts per token")
-        often += np.bincount(count.max(1), minlength=len(often)) / tokens / len(p)
-    return often
-
-
-def mean(often: np.ndarray) -> float:
-    return often @ np.arange(len(often))
-
-
 def token_us(often: np.ndarray, mixing_rows: int = 256, share: int = 16) -> float:
-    """Time for one token to pass through the model, matrix products only.
+    """Time for one token to pass through the model, matrix products only. often: from together.py.
 
     In each layer nine products wait for each other: mix (2), attention in and out, mix (2), router, expert up and down.
     A further turn adds one product, not two, because up and down can overlap. The shared expert runs beside the others
@@ -215,38 +186,39 @@ def main() -> None:
     usage, always = load(), mm2(ALWAYS)
     state, keys = session_mm2(CONTEXT)
     print(f"\nAlways used {always:.0f} mm², one conversation {state:.0f} + {keys:.0f} mm² ({CONTEXT} tokens)\n")
-    print("Experts per  Experts   Everything  Left on    Turns per layer, by text")
-    print(f"adder set    mm²       mm²         {DIE_MM2} mm²    " + " ".join(f"{name[:12]:>12}" for name in usage))
-    waits = {}
-    for share in (1, 2, 4, 8, 16, 32):
+    found = measured()
+    waits = {name: {1: np.eye(PER_TOKEN + 1)[1]} | found[name] for name in ("by use", "by pairs", "by pairs, new kind")}
+    print("Experts per  Experts   Everything  Left on    Turns per layer, sets formed")
+    print(f"adder set    mm²       mm²         {DIE_MM2} mm²    " + "".join(f"{name:>20}" for name in waits))
+    for share in waits["by use"]:
         area = mm2(experts(share))
         total = area + always + state + keys
-        waits[share] = {name: turns(use, share) for name, use in usage.items()}
-        row = " ".join(f"{mean(often):12.2f}" for often in waits[share].values())
+        row = "".join(f"{mean(by_share[share]):20.2f}" for by_share in waits.values())
         print(f"{share:<13}{area:<10.0f}{total:<12.0f}{DIE_MM2 - total:<11.0f}{row}")
 
-    print("\nOne conversation, matrix products only (tokens/s), turns as for the first text")
-    for share, by_text in waits.items():
-        wait = next(iter(by_text.values()))
-        now, shallow, ideal = (
-            token_us(wait, share=share),
-            token_us(wait, 64, share),
-            token_us(np.eye(PER_TOKEN + 2)[1], share=share),
-        )
-        speeds = f"{1e6 / now:5.0f}, no waiting {1e6 / ideal:5.0f}, mixing at 64 rows {1e6 / shallow:5.0f}"
-        print(f"  {share:2} per set: {speeds}")
+    print("\nOne conversation, matrix products only (tokens/s)")
+    print(f"{'':33}no waiting" + "".join(f"{name:>20}" for name in waits))
+    for share in waits["by use"]:
+        for rows in (256, 64):
+            often = [waits["by use"][1]] + [by_share[share] for by_share in waits.values()]
+            ideal, *speeds = (1e6 / token_us(shares, rows, share) for shares in often)
+            row = "".join(f"{speed:20.0f}" for speed in speeds)
+            print(f"  {share:2} per set, mixing at {rows:3} rows {ideal:11.0f}{row}")
     mixing = [m for m in ALWAYS if m.name.startswith("Mixing before")]
     print(f"  mixing at 64 rows costs {mm2([replace(m, rows=64) for m in mixing]) - mm2(mixing):.0f} mm²")
 
     both = mm2(experts(16)) + always + state + keys
     print(f"\nWhat would make room, from {both:.0f} mm² with 16 experts per set")
     print(f"  the conversation in memory outside the chip: {-state - keys:.0f} mm²")
+    print(f"  32 experts per set, more than we have laid out: {mm2(experts(32)) - mm2(experts(16)):.0f} mm²")
     print(f"  every expert ternary, none with five levels: {mm2(experts(16, 1)) - mm2(experts(16)):.0f} mm²")
     nine = mm2([replace(m, digits=2) for m in ALWAYS])
     print(f"  nine levels, not 27, for what is always used: {nine - always:.0f} mm²")
     print(f"  the less used half of the experts in memory outside the chip: {-mm2(experts(16)) / 2:.0f} mm²")
-    for name in BROAD:
-        away = PER_TOKEN * LAYERS * (1 - covered(usage[name], hottest(usage[name], EXPERTS // 2)))
+    kept = {f"{name}, half chosen on the same text": covered(usage[name], hottest(usage[name], HALF)) for name in BROAD}
+    kept["our recording, half chosen on other tokens"] = covered(*recorded())
+    for name, share in kept.items():
+        away = PER_TOKEN * LAYERS * (1 - share)
         megabytes = away * sum(m.weights for m in experts(1)) / LAYERS / EXPERTS * EXPERT_BITS / 8e6
         print(f"    a token then uses {away:.0f} of its 320 experts from there, {megabytes:.0f} MB ({name})")
 
