@@ -500,12 +500,10 @@ def main() -> None:
     sv, total, _ = top(name, a.rows, a.neurons, columns, a.share)
     (out / "block.sv").write_text(text + sv)
     y_bits = a.neurons * (total + BITS - 1)
-    x = np.random.default_rng(2).integers(0, 1 << BITS, size=(2, a.inputs))
-    x[1] = (1 << BITS) - 1  # the largest sums
-    chosen = None
-    if a.share > 1:  # every matrix, straight after one another, and back to the first
-        chosen = [*range(a.share), 0]
-        x = x[np.arange(len(chosen)) % len(x)]
+    # Random activations for every matrix, straight after one another. Then the first again, with the largest sums.
+    x = np.random.default_rng(2).integers(0, 1 << BITS, size=(a.share + 1, a.inputs))
+    x[-1] = (1 << BITS) - 1
+    chosen = [*range(a.share), 0] if a.share > 1 else None
     (out / "models.v").write_text(MODELS)
     (out / "tb.v").write_text(testbench(out, x, a.rows, y_bits, chosen=chosen, share=a.share))
     subprocess.run(

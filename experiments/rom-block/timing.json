@@ -41,7 +41,8 @@
   "active_fj": 39.82,
   "idle_fj": 16.95,
   "fall_fj": 1.21,
-  "change_fj": 0.8
+  "change_fj": 0.8,
+  "off_pa": 50.43
  },
  "64": {
   "loads_ff": [
@@ -85,7 +86,8 @@
   "active_fj": 44.01,
   "idle_fj": 21.14,
   "fall_fj": 2.42,
-  "change_fj": 0.83
+  "change_fj": 0.83,
+  "off_pa": 50.43
  },
  "256": {
   "loads_ff": [
@@ -129,6 +131,7 @@
   "active_fj": 58.64,
   "idle_fj": 35.8,
   "fall_fj": 7.28,
-  "change_fj": 1.02
+  "change_fj": 1.02,
+  "off_pa": 50.43
  }
 }

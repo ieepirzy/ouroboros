@@ -17,6 +17,11 @@ MISTAKES = {
     "sums are added one clock early": ("block.sv", "first <= first_early", "first <= top_row & fresh"),
     "one array is not connected": ("block.sv", ".p0(p0_a[2])", ".p0()"),
     "a matrix has the weights of another": ("tb.dut.rom2.hex", None, "tb.dut.rom3.hex"),
+    "a matrix gets its activations in the wrong order": (
+        "block.sv",
+        re.compile(r"x\[([01])\] & chosen\[1\]"),
+        r"x[1-\1] & chosen[1]",
+    ),
     "two matrices get each other's clock": ("block.sv", re.compile(r"\.ck\(ck\[([12])\]\)"), r".ck(ck[3-\1])"),
 }
 

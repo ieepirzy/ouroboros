@@ -3,8 +3,8 @@
 The cells, all wires between them and the wires of the bit lines' outputs come from OpenROAD, with activity from a
 simulation of the placed netlist: once with every delay, so glitches are counted, and once with none. What the arrays
 use inside comes from read.py's SPICE runs: so much per read, so much per bit line that falls. Where several matrices
-share the adders, one of them runs, right after another one. The arrays of the others get no clock and count as using
-nothing inside. Prints one line of JSON.
+share the adders, one of them runs. The arrays of the others get no clock and count as using nothing inside. Leakage of
+the arrays is not counted. Prints one line of JSON.
 """
 
 import argparse
