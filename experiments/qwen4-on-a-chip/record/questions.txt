@@ -1,0 +1,36 @@
+knowledge	Why did the Roman Empire split into a western and an eastern half, and why did the eastern one last so much longer?
+knowledge	How do vaccines train the immune system, and why do some need boosters while others last a lifetime?
+knowledge	What causes the seasons on Earth, and what would they be like if the axis were not tilted?
+knowledge	Explain how a central bank raising interest rates is supposed to lower inflation, and where the reasoning can fail.
+knowledge	Compare how bats, dolphins and submarines use sound to find their way.
+knowledge	What was the significance of the printing press for science in Europe?
+code	Write a Python function that returns the k most frequent words in a text, with ties broken alphabetically. Explain its running time.
+code	This C function sometimes crashes: char *join(const char *a, const char *b) { char *r = malloc(strlen(a) + strlen(b)); strcpy(r, a); strcat(r, b); return r; } What is wrong, and how would you fix it?
+code	Design a rate limiter for a web API that allows 100 requests per minute per user. Show an implementation in Go.
+code	Write an SQL query that finds customers who ordered in every month of 2024, given orders(id, customer_id, created_at).
+code	Implement an LRU cache in JavaScript with O(1) get and put, without using Map's insertion order.
+code	Explain what a race condition is with a short Rust example that the compiler rejects, and one that it accepts but is still wrong.
+math	Find all integers n for which n^2 + 20n + 11 is a perfect square.
+math	A bag has 5 red and 7 blue balls. You draw three without replacement. What is the probability that exactly two are red, given that at least one is red?
+math	Prove that the square root of 3 is irrational, and say where the proof breaks down for the square root of 4.
+math	Evaluate the integral of x^2 e^(-x) from 0 to infinity in two different ways.
+math	A 10 metre ladder leans against a wall. Its foot slides away at 0.5 m/s. How fast is the top falling when the foot is 6 metres from the wall?
+math	How many ways are there to tile a 2 by 10 rectangle with 1 by 2 dominoes? Derive the recurrence.
+finnish	Miksi suomen kielessä on niin monta sijamuotoa, ja miten ne kehittyivät?
+finnish	Selitä, miten revontulet syntyvät ja miksi ne näkyvät parhaiten pohjoisessa.
+finnish	Miten asuntolainan korko ja lyhennys lasketaan tasaerälainassa? Anna esimerkki 150 000 euron lainasta.
+finnish	Kirjoita lyhyt tarina majakanvartijasta, joka löytää rannalta pullopostia.
+finnish	Mitä eroa on hiilineutraaliudella ja hiilinegatiivisuudella, ja miten kaupunki voi päästä jompaankumpaan?
+finnish	Suunnittele aloittelijalle kahdeksan viikon juoksuohjelma, jonka tavoitteena on viisi kilometriä.
+chat	My flatmate keeps borrowing my things without asking. How do I bring it up without starting a fight?
+chat	I have three hours and a small budget. What could I cook for six friends, one vegan and one allergic to nuts?
+chat	I want to learn the guitar at 45. Is it too late, and how should I start?
+chat	Write a polite but firm email to a landlord who has not fixed the heating for two weeks.
+chat	Help me choose between a small car and an electric bike for a 12 km commute with one steep hill.
+chat	Write a birthday poem for a grandmother who loves gardening and bad puns.
+chinese	为什么长城没有能够阻止北方民族的多次入侵？
+chinese	请解释量子计算机和普通计算机的根本区别，并举一个适合量子计算的问题。
+chinese	怎样写一封得体的辞职信？请给出一个范例。
+chinese	鸡兔同笼，共有35个头，94只脚，鸡和兔各有多少只？请用两种方法解答。
+chinese	请比较北京菜、四川菜和广东菜的特点。
+chinese	以“雨后的小镇”为题写一篇短文。

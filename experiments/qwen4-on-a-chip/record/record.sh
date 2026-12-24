@@ -5,7 +5,8 @@
 #
 # Downloads about 20 GB and needs about as much disk, cmake, ninja, g++ and Python with numpy. The model takes 5.3 GB of
 # memory, and 8 GB more for weights it can read again from disk. 4 cores did 24 to 33 tokens per second, so the default
-# of 12,288 tokens for each of the six texts takes about 45 minutes. Writes <work directory>/trace.npz.
+# of 12,288 tokens for each of the six texts takes about 45 minutes. Then the model answers questions.txt itself, which
+# is slower. Writes <work directory>/trace.npz.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tokens=${2:-12288} chunk=1024
@@ -39,15 +40,23 @@ if [ ! -x bin/record ]; then
     -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
     -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF > cmake.log
   ninja -C build llama llama-common > ninja.log
-  mkdir -p bin && g++ -O3 -march=native -std=c++17 -Illama/include -Illama/ggml/include -Illama/common -Illama/vendor \
-    -o bin/record "$here/record.cpp" -Lbuild/bin -lllama-common -lllama -lggml -lggml-base -Wl,-rpath,"$PWD/build/bin"
+  mkdir -p bin
+  for program in write record; do
+    g++ -O3 -march=native -std=c++17 -Illama/include -Illama/ggml/include -Illama/common -Illama/vendor \
+      -o bin/$program "$here/$program.cpp" -Lbuild/bin -lllama-common -lllama -lggml -lggml-base \
+      -Wl,-rpath,"$PWD/build/bin"
+  done
 fi
 
 [ -d texts ] || python "$here/texts.py" texts
+options=(-m $model --ple $table -ngl 0 --fit off -b 512 -ub 512 -ot 'blk\.(1[2-9]|2[0-9]|3[0-9])\..*_exps=CPU')
 kinds="english code math finnish chat chinese"
 for kind in $kinds; do
-  bin/record -m $model --ple $table -ngl 0 --fit off -b 512 -ub 512 \
-    -ot 'blk\.(1[2-9]|2[0-9]|3[0-9])\..*_exps=CPU' -- texts/$kind.txt raw/$kind $chunk "$tokens" \
-    2> raw/$kind.log | tee raw/$kind.out
+  bin/record "${options[@]}" -- texts/$kind.txt raw/$kind $chunk "$tokens" 2> raw/$kind.log | tee raw/$kind.out
 done
-python "$here/pack.py" raw trace.npz $chunk $kinds
+
+# The model's own answers, sampled as its publisher recommends. write appends, so an earlier run must go first.
+rm -rf written && mkdir written
+bin/write "${options[@]}" -np 12 --temp 1 --top-k 20 --top-p 0.95 --min-p 0 --seed 1 \
+  -- "$here/questions.txt" written/ 2048 2> written/log | tee written/out
+python "$here/pack.py" raw written trace.npz $chunk $kinds
