@@ -6,8 +6,9 @@ Run on 2026-12-24. The target is a [milestone](../../ROADMAP.md#milestone-qwen4-
 
 **Short answers**
 
-- **It is 18 mm² too large, before the rest of the chip.** With every weight in 256-row ROM and 16 experts taking turns on each set of adders, weights and one conversation take 833 mm². A die the size of Taalas HC1 is 815 mm². Attention arithmetic, control, memory interface and margin are not in the 833. [Three changes](#area) would bring it to about 650.
-- **Sharing adders between experts works, and decides it.** If every expert has its own, the total is 1,914 mm². Blocks with 4, 8 and 16 experts per set are now [laid out](../rom-block/README.md#several-matrices-on-one-set-of-adders). Before that, this budget said 810 mm².
+- **The weights fit, the whole chip does not yet.** With every weight in 256-row ROM and 16 experts taking turns on each set of adders, weights take 796 mm² and the state of one conversation 10. A die the size of Taalas HC1 is 815 mm². Attention arithmetic, control, memory interface and margin are not in the 806. [Three changes](#area) would bring it to about 630.
+- **The KV cache is in memory chips beside the die.** The die holds what never changes, not what grows with the conversation. This saves 27 mm² and [costs](#the-conversation) 2 to 7% of the speed up to 131,072 tokens, depending on the memory.
+- **Sharing adders between experts works, and decides it.** If every expert has its own, the total is 1,887 mm². Blocks with 4, 8 and 16 experts per set are now [laid out](../rom-block/README.md#several-matrices-on-one-set-of-adders).
 - **Weights must be about two bits.** The budget uses the formats of a published version of this model that is 5.8 points below the original on average over six benchmarks. With 27 levels for the experts too, they alone would take 1,397 mm².
 - **The hottest experts are not hot enough for logic.** On broad text the 8 hottest of 256 do 12 to 15% of the work. In logic they would take 186 mm².
 - **Which experts are hot depends on the text.** The 64 hottest per layer on one broad text do 50% of the expert work there, and 43% on the other.
@@ -59,25 +60,47 @@ Where experts share adders, that part is divided among them, and merging their b
 
 | Experts per set of adders | Experts | Everything | Left of 815 mm² | Turns per layer |
 |---|---|---|---|---|
-| 1 | 1,666 mm² | 1,914 mm² | −1,099 | 1 |
-| 4 | 818 | 1,067 | −252 | 1.06 |
-| 8 | 662 | 911 | −96 | 1.23 |
-| **16** | **584** | **833** | **−18** | **1.63** |
-| 32, more than we have laid out | 545 | 794 | 21 | 2.22 |
+| 1 | 1,666 mm² | 1,887 mm² | −1,072 | 1 |
+| 4 | 818 | 1,040 | −225 | 1.06 |
+| 8 | 662 | 884 | −69 | 1.23 |
+| **16** | **584** | **806** | **9** | **1.63** |
+| 32, more than we have laid out | 545 | 767 | 48 | 2.22 |
 
-"Everything" adds 212 mm² for the weights every token uses, and 36 mm² of SRAM for one conversation of 8,192 tokens. If two of a token's 8 experts are in the same set, one waits. "Turns" is [measured](#which-experts-are-used-together), with the best sets we found.
+"Everything" adds 212 mm² for the weights every token uses, and 10 mm² of SRAM for the [state of one conversation](#the-conversation). If two of a token's 8 experts are in the same set, one waits. "Turns" is [measured](#which-experts-are-used-together), with the best sets we found.
 
-What would make room, from the 833 mm²:
+What would make room for the rest, from the 806 mm²:
 
 | Lever | Saves | Price |
 |---|---|---|
 | Leave the less used half of the experts outside the chip | 292 mm² | A token needs 66 to 85 of its 320 experts from there, 50 to 60 MB. They also need hardware that can compute any expert |
 | Every expert ternary, none with five levels | 82 mm² | Quality, not measured |
 | Nine levels, not 27, for what every token uses | 63 mm² | Quality, not measured |
-| Keep the conversation outside the chip | 36 mm² | A fast memory interface |
 | 32 experts per set, not 16 | 39 mm² | 4% of the speed. Not laid out yet |
 
-Ternary experts, nine levels and the conversation outside leave about 160 mm² for the rest of the chip.
+The last three together bring it to 626 mm² and leave about 190 mm² for the rest of the chip.
+
+## The conversation
+
+What the model has read so far is kept in two forms, and they behave differently:
+
+| | State of linear attention | KV cache of sparse attention |
+|---|---|---|
+| Layers | 30 | 10 |
+| Size | 31 MB, always | 10.6 KB per token, 87 MB at 8,192 tokens |
+| A token | reads and rewrites all of it | searches an index, then reads the keys and values of 2,048 tokens in each layer |
+| Where it goes | SRAM on the die, 10 mm² | Memory chips beside the die |
+
+**The KV cache goes outside.** It has no fixed size, and on the die it would limit how long a conversation can be. Which 2,048 tokens a layer reads is known only at the last moment, so the layer waits for them. Without that wait the chip does 924 tokens per second:
+
+| Conversation | KV cache | Read per token | Energy per token | 256 bits of LPDDR5X-8533 | One stack of HBM3 |
+|---|---|---|---|---|---|
+| 8,192 tokens | 0.09 GB | 24 MB | 0.7 mJ | 862 tokens/s | 902 tokens/s |
+| 131,072 | 1.4 GB | 63 MB | 2.0 mJ | 862 | 902 |
+| 1,048,576, the model's limit | 11 GB | 357 MB | 11 mJ | 766 | 902 |
+
+**The state stays on the die.** Outside it would save 10 mm² and move 63 MB per token. That takes 2.0 mJ, more than the 1.3 mJ of all matrix products together.
+
+These are peak bandwidths, 273 and 819 GB per second, and 3.9 pJ per bit, [NVIDIA's estimate for HBM2](https://doi.org/10.1145/3123939.3124545). The table assumes that the index of a layer is fetched while other layers work. That takes a buffer on the die, 1.3 mm² at 131,072 tokens. It is not in the budget, and neither is the memory interface.
 
 ## Which experts are used
 
@@ -130,7 +153,7 @@ Turns per layer, on tokens the sets were not learned from:
 
 In each layer nine matrix products wait for each other: two that mix the residual branches, attention in and out, two more that mix, the router, and the expert's two. Each takes 256 rows × 8 bits × 1.4 ns = 2.9 µs. The shared blocks of the experts have a shorter clock, 1.16 ns, which makes it 2.4 µs. The expert that every token uses runs beside them on hardware of its own.
 
-- **About 920 tokens per second for one conversation**, with 16 experts per set, counting matrix products only. T-Qwen4's authors measured 286 on an RTX PRO 6000. HC1 is reported at 17,000 on a model a quarter the size.
+- **About 920 tokens per second for one conversation**, with 16 experts per set, counting matrix products only. Waiting for the KV cache takes 2 to 7% of it up to 131,072 tokens. T-Qwen4's authors measured 286 on an RTX PRO 6000. HC1 is reported at 17,000 on a model a quarter the size.
 - **Four of the nine are the mixing matrices**, 1% of the weights. With 64 rows they cost 19 mm² more and the chip does about 1,310.
 - **Feeding activations one bit at a time costs up to a factor of 8.** Taalas's patent describes a way around it, see [related-work](../../docs/related-work.md#taalas).
 
@@ -143,6 +166,6 @@ In each layer nine matrix products wait for each other: two that mix the residua
 - **The recorded model reads, it does not write.** All six texts were written by others. The long reasoning of the model itself, probably most of what a chip would compute, is not among them.
 - **The recorded weights are T-Qwen4's, not the original's**, with sequences of 1,024 tokens. With another publisher's 2-bit weights 81% of the choices were the same, and sets learned from one did as well on the other. That check is not in this repository.
 - **Not in the area:** attention arithmetic, softmax, norms, control, wiring between blocks, input and output, spare rows, test logic.
-- **Not in the time:** attention itself, moving data between blocks, reading outside memory.
-- SRAM at 24.7 Mib/mm², [WikiChip's estimate](https://fuse.wikichip.org/?p=3398) for TSMC's 7 nm process. The state of linear attention at 16 bits and keys and values at 8 are assumptions.
+- **Not in the time:** attention itself, moving data between blocks, reading the n-gram table. The KV cache is only in [its own table](#the-conversation).
+- SRAM at 24.7 Mib/mm², [WikiChip's estimate](https://fuse.wikichip.org/?p=3398) for TSMC's 7 nm process. The state of linear attention at 16 bits and keys and values at 8 are assumptions, not tested on the model.
 - We do not know which version of the model, quantized or not, each usage file was collected on. In every layer of every file the counters add up to 8 experts per token, within 0.4%.

@@ -1,7 +1,7 @@
 """Does Qwen4-35B-A3B fit on one die, with every weight in mask ROM?
 
 An estimate, not a layout. Shapes come from the published checkpoint, and area and clock from the ROM blocks laid out in
-../rom-block. The memory for context and the cost of scale factors are estimates.
+../rom-block. The memory for a conversation and the cost of scale factors are estimates.
 
     python budget.py             # the tables in the README
     python budget.py --share 8   # list the parts with 8 experts on each set of adders
@@ -62,7 +62,16 @@ LOGIC_UM2 = 0.156  # per ternary weight, logic shared for energy
 # Estimates.
 GROUP, SCALE_BITS = 128, 8  # one 8-bit scale factor per 128 weights, as in T-Qwen4
 SRAM_MIB_PER_MM2 = 24.7 / 8  # WikiChip's estimate for TSMC N7
-CONTEXT = 8192
+
+# A conversation is two things. The state of the 30 linear attention layers never grows, and every token reads and
+# rewrites all of it. It stays on the die, at 16 bits. The KV cache of the 10 sparse attention layers grows with every
+# token. It goes to memory chips beside the die, at 8 bits: a key and a value, and an index entry per 4 tokens.
+STATE_BYTES = 30 * 32 * 128 * 128 * 2
+KEY_VALUE_BYTES, INDEX_BYTES = 10 * (512 + 512), 10 * 128 // 4  # per token of the conversation
+PICKED = 2048  # a layer searches the whole index, then reads the keys and values of this many tokens
+CONTEXTS = (8192, 131072, 1048576)  # the last is the longest the model allows
+MEMORY_GB_S = {"256 bits of LPDDR5X-8533": 256 / 8 * 8.533, "one stack of HBM3": 1024 / 8 * 6.4}  # peak
+MEMORY_PJ_PER_BIT = 3.9  # HBM2, https://doi.org/10.1145/3123939.3124545
 
 
 @dataclass(frozen=True)
@@ -152,11 +161,15 @@ def token_us(often: np.ndarray, mixing_rows: int = 256, share: int = 16) -> floa
     return LAYERS * layer + 2 * product[mixing_rows] + 2 * product[256]  # and a last mix, n-gram features, output head
 
 
-def session_mm2(context: int) -> tuple[float, float]:
-    """SRAM for one conversation: (state of the linear attention at 16 bits, keys and values at 8 bits)."""
-    state = 30 * 32 * 128 * 128 * 2
-    keys = 10 * (512 + 512 + 128 // 4) * context
-    return tuple(size / 2**20 / SRAM_MIB_PER_MM2 for size in (state, keys))
+def cache_reads(context: int) -> tuple[int, int]:
+    """Bytes of the KV cache that a token reads: (the index, known ahead; keys and values, known at the last moment)."""
+    return INDEX_BYTES * context, KEY_VALUE_BYTES * min(PICKED, context)
+
+
+def cached_us(compute_us: float, context: int, gb_s: float) -> float:
+    """Time for one token when the KV cache is outside. The index can come while other layers work, the rest cannot."""
+    index, picked = (size / gb_s / 1e3 for size in cache_reads(context))
+    return max(compute_us + picked, index + picked)
 
 
 def check() -> None:
@@ -184,15 +197,15 @@ def main() -> None:
         print(f"  {part.name:44}{part.weights / 1e9:8.3f} B{part.digits:6}{part.mm2:10.1f}")
 
     usage, always = load(), mm2(ALWAYS)
-    state, keys = session_mm2(CONTEXT)
-    print(f"\nAlways used {always:.0f} mm², one conversation {state:.0f} + {keys:.0f} mm² ({CONTEXT} tokens)\n")
+    state = STATE_BYTES / 2**20 / SRAM_MIB_PER_MM2
+    print(f"\nAlways used {always:.0f} mm², state of one conversation {state:.0f} mm², KV cache outside\n")
     found = measured()
     waits = {name: {1: np.eye(PER_TOKEN + 1)[1]} | found[name] for name in ("by use", "by pairs", "by pairs, new kind")}
     print("Experts per  Experts   Everything  Left on    Turns per layer, sets formed")
     print(f"adder set    mm²       mm²         {DIE_MM2} mm²    " + "".join(f"{name:>20}" for name in waits))
     for share in waits["by use"]:
         area = mm2(experts(share))
-        total = area + always + state + keys
+        total = area + always + state
         row = "".join(f"{mean(by_share[share]):20.2f}" for by_share in waits.values())
         print(f"{share:<13}{area:<10.0f}{total:<12.0f}{DIE_MM2 - total:<11.0f}{row}")
 
@@ -207,13 +220,13 @@ def main() -> None:
     mixing = [m for m in ALWAYS if m.name.startswith("Mixing before")]
     print(f"  mixing at 64 rows costs {mm2([replace(m, rows=64) for m in mixing]) - mm2(mixing):.0f} mm²")
 
-    both = mm2(experts(16)) + always + state + keys
+    both = mm2(experts(16)) + always + state
     print(f"\nWhat would make room, from {both:.0f} mm² with 16 experts per set")
-    print(f"  the conversation in memory outside the chip: {-state - keys:.0f} mm²")
     print(f"  32 experts per set, more than we have laid out: {mm2(experts(32)) - mm2(experts(16)):.0f} mm²")
     print(f"  every expert ternary, none with five levels: {mm2(experts(16, 1)) - mm2(experts(16)):.0f} mm²")
     nine = mm2([replace(m, digits=2) for m in ALWAYS])
     print(f"  nine levels, not 27, for what is always used: {nine - always:.0f} mm²")
+    print(f"  these three together: {mm2(experts(32, 1)) + nine + state:.0f} mm²")
     print(f"  the less used half of the experts in memory outside the chip: {-mm2(experts(16)) / 2:.0f} mm²")
     kept = {f"{name}, half chosen on the same text": covered(usage[name], hottest(usage[name], HALF)) for name in BROAD}
     kept["our recording, half chosen on other tokens"] = covered(*recorded())
@@ -221,6 +234,18 @@ def main() -> None:
         away = PER_TOKEN * LAYERS * (1 - share)
         megabytes = away * sum(m.weights for m in experts(1)) / LAYERS / EXPERTS * EXPERT_BITS / 8e6
         print(f"    a token then uses {away:.0f} of its 320 experts from there, {megabytes:.0f} MB ({name})")
+
+    compute = token_us(waits["by pairs"][16])
+    print(f"\nThe KV cache in memory outside, {1e6 / compute:.0f} tokens/s without it")
+    for context in CONTEXTS:
+        stored, read = (KEY_VALUE_BYTES + INDEX_BYTES) * context, sum(cache_reads(context))
+        speeds = ", ".join(f"{1e6 / cached_us(compute, context, b):.0f} with {name}" for name, b in MEMORY_GB_S.items())
+        energy = f"{read * 8 * MEMORY_PJ_PER_BIT / 1e9:.2f} mJ"
+        print(f"  {context:9,} tokens: {stored / 1e9:6.2f} GB, a token reads {read / 1e6:4.0f} MB, {energy}, {speeds}")
+    print(f"  of which only known at the last moment: {cache_reads(CONTEXTS[0])[1] / 1e6:.0f} MB")
+    moved = 2 * STATE_BYTES
+    energy = f"{moved * 8 * MEMORY_PJ_PER_BIT / 1e9:.2f} mJ"
+    print(f"  the state outside too: {-state:.0f} mm², {moved / 1e6:.0f} MB more, {energy} more")
 
     used = sum(m.weights * m.digits for m in ALWAYS)
     everywhere = sum(m.joules for m in ALWAYS)
