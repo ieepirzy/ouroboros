@@ -2,7 +2,9 @@
 
 The cells, all wires between them and the wires of the bit lines' outputs come from OpenROAD, with activity from a
 simulation of the placed netlist: once with every delay, so glitches are counted, and once with none. What the arrays
-use inside comes from read.py's SPICE runs: so much per read, so much per bit line that falls. Prints one line of JSON.
+use inside comes from read.py's SPICE runs: so much per read, so much per bit line that falls. Where several matrices
+share the adders, one of them runs, right after another one. The arrays of the others get no clock and count as using
+nothing inside. Prints one line of JSON.
 """
 
 import argparse
@@ -15,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from block import BITS, HERE, LOGIC, MODELS, pack, results, stimulus, testbench
+from block import BITS, HERE, LOGIC, MODELS, expert, pack, results, stimulus, testbench
 
 sys.path.insert(0, str(LOGIC))
 from power import MODELS as REGISTERS  # noqa: E402
@@ -79,11 +81,15 @@ def main() -> None:
     (out / "delays.sdf").write_text(re.sub(rf'^\(CELL \(CELLTYPE "{name}"\).*?^\)\)\)\n', "", sdf, flags=re.M | re.S))
     netlist = (out / "gates.v").read_text()
     y_bits = int(re.search(r"^ *output \[(\d+):0\] y;", netlist, re.M)[1]) + 1
-    x = np.random.default_rng(3).integers(0, 1 << BITS, size=(2, w.shape[1]))  # the first one flushes the registers
+    share = result.get("share", 1)
+    # The first vector flushes the registers.
+    x = np.random.default_rng(3).integers(0, 1 << BITS, size=(2, w.shape[1] // share))
+    chosen = [0, share - 1] if share > 1 else None
     reads = BITS * rows
-    words = stimulus(x, rows)
+    words = stimulus(x, rows, chosen)
     wires = input_wires(report, words[reads - 1 :])
-    expected = [pack(row, y_bits // neurons) for row in x @ w.T]
+    used = [expert(w, rows, share, e) for e in chosen or [0, 0]]
+    expected = [pack(row @ weights.T, y_bits // neurons) for row, weights in zip(x, used, strict=True)]
 
     models = out / "models.v"
     register = REGISTERS[REGISTERS.index("module DFF") :]
@@ -105,7 +111,19 @@ def main() -> None:
         # Slow with delays, so only the vector whose energy is measured. start clears the state, so it is right alone.
         vectors = x[1:] if delays else x
         bench.write_text(
-            testbench(folder, vectors, rows, y_bits, CLOCK_PS, annotate, dump, reads * (len(vectors) - 1) + 1, delay)
+            testbench(
+                folder,
+                vectors,
+                rows,
+                y_bits,
+                CLOCK_PS,
+                annotate,
+                dump,
+                reads * (len(vectors) - 1) + 1,
+                delay,
+                chosen and chosen[-len(vectors) :],
+                share,
+            )
         )
         command = [
             "iverilog",
@@ -147,11 +165,11 @@ def main() -> None:
     names = ("glitch_free", "with_glitches")
     with ThreadPoolExecutor(2) as pool:
         runs = dict(zip(names, pool.map(joules_per_clock, names), strict=True))
-    inside = inside_arrays(w, x[1], rows, array)
+    inside = inside_arrays(used[1], x[1], rows, array)
     for r in runs.values():
         r["Array_output_wires"] = r.pop("Macro")
         r.update(inside, Input_wires=wires)
-    per_clock = neurons * result["arrays"]
+    per_clock = neurons * result["arrays"] // share
     energy = {k: sum(r.values()) / per_clock * 1e15 for k, r in runs.items()}
     print(
         json.dumps(

@@ -44,12 +44,29 @@ proc core_area {} {
 
 remove_buffers
 report synth
-# Arrays stand on an even grid, with rows of cells in between. All sizes are whole steps of 54 x 270 nm.
+# All sizes are whole steps of 54 x 270 nm.
 set w $::env(ARRAY_W)
 set h $::env(ARRAY_H)
 set halo_x 0.27
 set halo_y 0.27
 set n $::env(ARRAYS)
+proc up_to {step x} { return [expr {ceil(round($x / $step * 1e6) / 1e6) * $step}] }
+if {$::env(BANKS)} {
+# Many arrays for few cells: arrays are stacked without gaps, in pairs of columns that face each other. The cells stand
+# in the channel between the two, where the outputs are.
+set halo_y 0
+set across $::env(ACROSS)
+if {$across == 0} { set across [expr {2 * max(1, round(sqrt($n * $h / $w) / 2))}] }
+while {$n % $across} { incr across 2 }
+set up [expr {$n / $across}]
+set pairs [expr {$across / 2}]
+set core_h [up_to 0.27 [expr {$up * $h}]]
+set channel [up_to 0.054 [expr {[cells_um2] / $::env(UTILIZATION) * 100 / $core_h / $pairs + 2 * $halo_x}]]
+set behind 0.54; # between the backs of two pairs
+set core_w [expr {$across * $w + $pairs * ($channel + $behind)}]
+puts "RESULT channel_um [format %.2f $channel]"
+} else {
+# Arrays stand on an even grid, with rows of cells in between.
 set taken [expr {$n * ($w + 2 * $halo_x) * ($h + 2 * $halo_y)}]
 set total [expr {$taken + [cells_um2] / $::env(UTILIZATION) * 100}]
 set side [expr {sqrt($total)}]
@@ -60,6 +77,7 @@ set up [expr {$n / $across}]
 # As square as leaves 1.9 um between neighbours.
 set core_w [expr {ceil(max($side, $across * ($w + 1.9)) / 0.054) * 0.054}]
 set core_h [expr {ceil($total / $core_w / 0.27) * 0.27}]
+}
 puts "RESULT arrays_across $across"
 initialize_floorplan -die_area [list 0 0 [expr {$core_w + 2.16}] [expr {$core_h + 2.16}]] \
   -core_area [list 1.08 1.08 [expr {$core_w + 1.08}] [expr {$core_h + 1.08}]] -site asap7sc7p5t
@@ -67,6 +85,15 @@ source $P/openRoad/make_tracks.tcl
 set px [expr {$core_w / $across}]
 set py [expr {$core_h / $up}]
 for {set i 0} {$i < $n} {incr i} {
+  if {$::env(BANKS)} {
+    # up one channel, left and right in turn, then the next channel
+    set pair [expr {$i / (2 * $up)}]
+    set right [expr {$i % 2}]
+    set x [expr {1.08 + $behind / 2 + $pair * (2 * $w + $channel + $behind) + $right * ($w + $channel)}]
+    set y [expr {1.08 + $i % (2 * $up) / 2 * $h}]
+    place_inst -name rom$i -location [list $x $y] -orientation [expr {$right ? "MY" : "R0"}] -status FIRM
+    continue
+  }
   # snake order, so that neighbours in the list are neighbours on the chip
   set row [expr {$i / $across}]
   set col [expr {$i % $across}]
@@ -84,7 +111,7 @@ define_pdn_grid -name {top} -voltage_domains {CORE} -pins {M6}
 add_pdn_stripe -grid {top} -layer {M1} -width {0.018} -pitch {0.54} -offset {0} -followpins
 add_pdn_stripe -grid {top} -layer {M2} -width {0.018} -pitch {0.54} -offset {0} -followpins
 # every array must be crossed by both lines
-set m5 [expr {$w > 6 ? 5.4 : 2.7}]
+set m5 [expr {$w > 6 && !$::env(BANKS) ? 5.4 : 2.7}]
 add_pdn_stripe -grid {top} -layer {M5} -width {0.12} -spacing {0.072} -pitch $m5 -offset {0.300}
 add_pdn_stripe -grid {top} -layer {M6} -width {0.288} -spacing {0.096} -pitch {5.4} -offset {0.513}
 add_pdn_connect -grid {top} -layers {M1 M2}
@@ -130,6 +157,9 @@ estimate_parasitics -global_routing
 report global_routed
 report_checks -path_delay max -format full_clock_expanded
 report_checks -path_delay min
+# Both stop the run if an array or a row of cells is cut off.
+check_power_grid -net VDD
+check_power_grid -net VSS
 write_db $out/global_routed.odb
 if {$::env(STOP) eq "global"} { exit }
 

@@ -178,7 +178,7 @@ def write_model(out: Path, name: str, rows: int, neurons: int, w: np.ndarray, t:
     (out / f"{name}.v").write_text(f"""`timescale 1ps/1ps
 module {name} ({", ".join(ports)});
   parameter RISE = {t["model_rise"]}, FALL = {t["model_fall"]};
-  reg [{2 * neurons - 1}:0] cells [0:{rows - 1}], q = 0, read;
+  reg [{2 * neurons - 1}:0] cells [0:{rows - 1}], q, read;
   reg [15:0] late [0:{2 * neurons - 1}];
   wire [{groups - 1}:0] g = {{{", ".join(f"g{i}" for i in reversed(range(groups)))}}};
   wire [7:0] l = {{{", ".join(f"l{i}" for i in reversed(range(8)))}}};
@@ -212,24 +212,42 @@ endmodule
             (out / f"{path}.late").write_text("".join(f"{max(0, round(t['model_spread'] + v)):x}\n" for v in late))
 
 
-def top(name: str, rows: int, neurons: int, columns: int) -> tuple[str, int, int]:
-    """The block around the arrays, in SystemVerilog. Returns it with the widths of a total and of one row's sum."""
+def expert(w: np.ndarray, rows: int, share: int, which: int) -> np.ndarray:
+    """The weights of one matrix. Arrays that hold the same inputs of different matrices are neighbours."""
+    return w.reshape(len(w), -1, share, rows)[:, :, which].reshape(len(w), -1)
+
+
+def top(name: str, rows: int, neurons: int, columns: int, share: int = 1) -> tuple[str, int, int]:
+    """The block around the arrays, in SystemVerilog. Returns it with the widths of a total and of one row's sum.
+
+    With `share`, that many matrices take turns on the adders. Port x then also says which one, one-hot, above the
+    activation bits.
+    """
     # The total is halved after each bit, so it stays below twice one bit's sum.
     total = 1 + math.ceil(math.log2(2 * rows * columns + 1))
     s = 1 + math.ceil(math.log2(columns + 1))
     inputs, outputs = pins(rows, neurons)
     groups = rows // 8
     arrays = []
-    for c in range(columns):
+    for a in range(columns * share):
+        c, e = divmod(a, share)
         links = [
-            ".ck(clk)",
-            f".x(x[{c}])",
+            f".ck({'clk' if share == 1 else f'ck[{e}]'})",
+            f".x(x[{c}]{'' if share == 1 else f' & chosen[{e}]'})",
             *(f".g{i}(g[{i}])" for i in range(groups)),
-            *(f".l{i}(l[{i}])" for i in range(8)),
+            *(f".l{i}(l[{i}]{'' if share == 1 else f' & chosen[{e}]'})" for i in range(8)),
         ]
-        links += [f".{o}({o[0]}{o[1:]}_w[{c}])" for o in outputs]
-        arrays.append(f"  {name} rom{c} ({', '.join(links)});")
-    wires = "\n".join(f"  wire [{columns - 1}:0] p{i}_w, n{i}_w;" for i in range(neurons))
+        links += [f".{o}({o[0]}{o[1:]}_{'w' if share == 1 else 'a'}[{a}])" for o in outputs]
+        arrays.append(f"  {name} rom{a} ({', '.join(links)});")
+    if share == 1:
+        wires = "\n".join(f"  wire [{columns - 1}:0] p{i}_w, n{i}_w;" for i in range(neurons))
+    else:
+        wires = "\n".join(
+            f"  wire [{columns * share - 1}:0] p{i}_a, n{i}_a;\n"
+            f"  wire [{columns - 1}:0] p{i}_w, n{i}_w;\n"
+            f"  merge merge{i} (.clk(clk), .p(p{i}_a), .n(n{i}_a), .p_any(p{i}_w), .n_any(n{i}_w));"
+            for i in range(neurons)
+        )
     each = total + BITS - 1
     adders = "\n".join(
         f"  neuron neuron{i} (.clk(clk), .shifted(shifted), .p(p{i}_w), .n(n{i}_w), "
@@ -237,8 +255,12 @@ def top(name: str, rows: int, neurons: int, columns: int) -> tuple[str, int, int
         f".y(y[{(i + 1) * each - 1}:{i * each}]));"
         for i in range(neurons)
     )
+    late = "" if share == 1 else SHARING.format(columns=columns, share=share, top=columns + share - 1)
+    x_bits = columns + (share if share > 1 else 0)
+    merge = "" if share == 1 else MERGE.format(all=columns * share - 1, columns=columns, share=share)
+    state = STATE if share == 1 else STATE_LATE
     return (
-        f"""
+        f"""{merge}
 module neuron (input clk, shifted, input [{columns - 1}:0] p, n, input first, shift, output [{total + BITS - 2}:0] y);
   reg signed [{total - 1}:0] total;
   reg [{BITS - 2}:0] low;
@@ -254,13 +276,9 @@ endmodule
 // One for every {TOGETHER} neurons. The attribute keeps synthesis from merging them into one with a thousand loads.
 (* keep_hierarchy *)
 module row_state (input clk, top_row, fresh, output reg first, shift);
-  always @(posedge clk) begin
-    first <= top_row & fresh;
-    shift <= top_row & ~fresh;
-  end
-endmodule
+{state}endmodule
 
-module mlp (input clk, start, input [{columns - 1}:0] x, output [{neurons * (total + BITS - 1) - 1}:0] y);
+module mlp (input clk, start, input [{x_bits - 1}:0] x, output [{neurons * (total + BITS - 1) - 1}:0] y);
   // Which row comes next, one-hot in two parts, is settled while the clock is low. The arrays read it when the clock
   // rises, and one clock later the sums are added up. x carries one activation bit for each array, that of the row.
   reg [7:0] l;
@@ -278,7 +296,7 @@ module mlp (input clk, start, input [{columns - 1}:0] x, output [{neurons * (tot
     .shift(shift));
   wire shifted;
   ICGx1_ASAP7_75t_R gate (.CLK(clk), .ENA(shift[0]), .SE(1'b0), .GCLK(shifted));
-{wires}
+{late}{wires}
 {chr(10).join(arrays)}
 {adders}
 endmodule
@@ -288,23 +306,62 @@ endmodule
     )
 
 
+STATE = """  always @(posedge clk) begin
+    first <= top_row & fresh;
+    shift <= top_row & ~fresh;
+  end
+"""
+# With a register between arrays and adders, the sums are added up one clock later.
+STATE_LATE = """  reg first_early, shift_early;
+  always @(posedge clk) begin
+    first_early <= top_row & fresh;
+    shift_early <= top_row & ~fresh;
+    first <= first_early;
+    shift <= shift_early;
+  end
+"""
+# What the matrices that share adders need besides their arrays.
+MERGE = """
+// The matrices not in use give zeros, so any of them is the one in use.
+module merge (input clk, input [{all}:0] p, n, output reg [{columns} - 1:0] p_any, n_any);
+  genvar c;
+  generate for (c = 0; c < {columns}; c = c + 1) begin
+    always @(posedge clk) begin
+      p_any[c] <= |p[c * {share} +: {share}];
+      n_any[c] <= |n[c * {share} +: {share}];
+    end
+  end endgenerate
+endmodule
+"""
+SHARING = """
+  // Only the chosen matrix gets a clock, row selects and activations. One that was just in use gets one clock more and
+  // reads nothing, which clears its outputs. So after power-up, each has to be chosen once before its zeros count.
+  wire [{share} - 1:0] chosen = x[{top}:{columns}];
+  reg [{share} - 1:0] recent;
+  always @(negedge clk) recent <= chosen;
+  wire [{share} - 1:0] ck;
+  ICGx1_ASAP7_75t_R turn [{share} - 1:0] (.CLK(clk), .ENA(chosen | recent), .SE(1'b0), .GCLK(ck));
+"""
+
 TESTBENCH = """`timescale 1ps/1ps
 module tb;
-  reg clk = 0, start = 0, done = 0, show = 0;
+  // The clock starts high. An unknown clock gate would else count as an edge and clear what is not clear.
+  reg clk = 1, start = 0, done = 0;
+  reg [{late}:0] show = 0;
   reg [{c}:0] x = 0, stimulus [0:{last}];
   wire [{y}:0] y;
   integer i;
   mlp dut (.clk(clk), .start(start), .x(x), .y(y));
   always #({clock} / 2) clk = ~clk;
   always @(negedge clk) begin
-    show <= done;
-    if (show) $display("y %h", y);
+    show <= {{show, done}};
+    if (show[{late}]) $display("y %h", y);
   end
   initial begin
     {annotate}
     $readmemh("{hex}", stimulus);
     repeat (4) @(negedge clk);
-    // start comes one clock before the first row, and x with its row.
+{wake}    // start comes one clock before the first row, and x with its row.
     for (i = 0; i <= {last} + 1; i = i + 1) begin
       if (i == {warm_up}) begin {dump} end
       start <= #{input_delay} i % {clocks} == 0 && i < {last};
@@ -313,10 +370,16 @@ module tb;
       @(negedge clk);
     end
     done <= 0;
-    repeat (2) @(negedge clk);
+    repeat (2 + {late}) @(negedge clk);
     $finish;
   end
 endmodule
+"""
+# Choosing each matrix for a clock clears what its arrays give after power-up.
+WAKE = """    for (i = 0; i < {share}; i = i + 1) begin
+      x <= #{input_delay} 1 << ({columns} + i);
+      @(negedge clk);
+    end
 """
 # The one library cell that has no simulation model.
 MODELS = """`timescale 1ps/1ps
@@ -333,11 +396,17 @@ def pack(values: np.ndarray, width: int) -> int:
     return sum((int(v) % (1 << width)) << (width * i) for i, v in enumerate(values))
 
 
-def stimulus(x: np.ndarray, rows: int) -> list[int]:
-    """Words for port x: one bit of each array's activation, row after row, for bit after bit."""
+def stimulus(x: np.ndarray, rows: int, chosen: list[int] | None = None) -> list[int]:
+    """Words for port x: one bit of each array's activation, row after row, for bit after bit.
+
+    `chosen` says for each vector which of the matrices that share adders it goes to.
+    """
     v, n = x.shape
     bits = (x[:, None, :] >> np.arange(BITS)[None, :, None] & 1).reshape(v, BITS, n // rows, rows)
-    return [pack(b, 1) for b in bits.transpose(0, 1, 3, 2).reshape(-1, n // rows)]
+    words = [pack(b, 1) for b in bits.transpose(0, 1, 3, 2).reshape(-1, n // rows)]
+    if chosen is None:
+        return words
+    return [word | 1 << (n // rows + chosen[i // (BITS * rows)]) for i, word in enumerate(words)]
 
 
 def testbench(
@@ -350,11 +419,15 @@ def testbench(
     dump: str = "",
     warm_up: int = -1,
     input_delay: int = 55,
+    chosen: list[int] | None = None,
+    share: int = 1,
 ) -> str:
-    words = stimulus(x, rows)
+    words = stimulus(x, rows, chosen)
     (out / "x.hex").write_text("".join(f"{v:x}\n" for v in words))
     return TESTBENCH.format(
-        c=x.shape[1] // rows - 1,
+        c=x.shape[1] // rows + (share if share > 1 else 0) - 1,
+        late=int(share > 1),
+        wake=WAKE.format(share=share, columns=x.shape[1] // rows, input_delay=input_delay) if share > 1 else "",
         last=len(words) - 1,
         y=y_bits - 1,
         clock=clock,
@@ -378,19 +451,22 @@ def main() -> None:
     p.add_argument("--rows", type=int, default=64)
     p.add_argument("--inputs", type=int, default=2560)
     p.add_argument("--neurons", type=int, default=64)
+    p.add_argument("--share", type=int, default=1, help="matrices that take turns on the adders")
     p.add_argument(
         "--utilization", type=float, default=70, help="cell area over the area left between the arrays, percent"
     )
     p.add_argument("--period-ns", type=float, default=0.7)
     p.add_argument("--across", type=int, default=0, help="arrays side by side; 0 for a square block")
     p.add_argument("--max-layer", default="M7")
-    p.add_argument("--stop", choices=["synth", "global", "detailed"], default="global")
+    p.add_argument("--stop", choices=["simulate", "synth", "global", "detailed"], default="global")
     p.add_argument("--threads", type=int, default=2)
     p.add_argument("--out", type=Path, default=HERE / "out")
     a = p.parse_args()
     columns = a.inputs // a.rows
     tag = (
-        f"rom_r{a.rows}_{a.inputs}x{a.neurons}_u{a.utilization:g}"
+        f"rom_r{a.rows}_{a.inputs}x{a.neurons}"
+        + (f"x{a.share}" if a.share > 1 else "")
+        + f"_u{a.utilization:g}"
         + (f"_{a.max_layer}" if a.max_layer != "M7" else "")
         + (f"_a{a.across}" if a.across else "")
     )
@@ -398,7 +474,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     timing = json.loads(a.timing.read_text())[str(a.rows)]
     name = f"rom{a.rows}x{a.neurons}"
-    w = weights("ternary", a.neurons, a.inputs)
+    w = weights("ternary", a.neurons, a.inputs * a.share)
     np.save(out / "weights.npy", w)
     write_views(out, name, a.rows, a.neurons, timing)
     write_model(out, name, a.rows, a.neurons, w, timing)
@@ -407,13 +483,17 @@ def main() -> None:
     module = lower_parallel(QuantizedMLP(1, (Layer(signs, np.array([0]), 2),)), share_levels=0, adders="cells")
     text = export_systemverilog(module, out, "tree").read_text()
     text = text[: text.index("module mlp(")].replace("module mlp_l0_n0(", "module tree(")  # its top comes last
-    sv, total, _ = top(name, a.rows, a.neurons, columns)
+    sv, total, _ = top(name, a.rows, a.neurons, columns, a.share)
     (out / "block.sv").write_text(text + sv)
     y_bits = a.neurons * (total + BITS - 1)
     x = np.random.default_rng(2).integers(0, 1 << BITS, size=(2, a.inputs))
     x[1] = (1 << BITS) - 1  # the largest sums
+    chosen = None
+    if a.share > 1:  # every matrix, straight after one another, and back to the first
+        chosen = [*range(a.share), 0]
+        x = x[np.arange(len(chosen)) % len(x)]
     (out / "models.v").write_text(MODELS)
-    (out / "tb.v").write_text(testbench(out, x, a.rows, y_bits))
+    (out / "tb.v").write_text(testbench(out, x, a.rows, y_bits, chosen=chosen, share=a.share))
     subprocess.run(
         [
             "iverilog",
@@ -432,8 +512,11 @@ def main() -> None:
         check=True,
     )
     log = subprocess.run(["vvp", "-n", "tb.vvp"], cwd=out, check=True, capture_output=True, text=True).stdout
-    if results(log) != [pack(row, total + BITS - 1) for row in x @ w.T]:
+    y = [row @ expert(w, a.rows, a.share, e).T for row, e in zip(x, chosen or [0, 0], strict=True)]
+    if results(log) != [pack(row, total + BITS - 1) for row in y]:
         raise SystemExit(f"{tag}: the hardware does not compute what the golden model does")
+    if a.stop == "simulate":
+        return
 
     (out / "synth.sv").write_text((out / f"{name}_empty.v").read_text() + (out / "block.sv").read_text())
     net = synthesize(out / "synth.sv", out, a.library.resolve())
@@ -442,7 +525,8 @@ def main() -> None:
         "case": tag,
         "rows": a.rows,
         "weights": w.size,
-        "arrays": columns,
+        "share": a.share,
+        "arrays": columns * a.share,
         "array_um2": round(size["um2"], 2),
         "drawn_um2": round(size["array_um2"], 2),
     }
@@ -461,7 +545,8 @@ def main() -> None:
         "STOP": a.stop,
         "MAX_ROUTING_LAYER": a.max_layer,
         "MACRO": name,
-        "ARRAYS": str(columns),
+        "ARRAYS": str(columns * a.share),
+        "BANKS": str(int(a.share > 1)),
         "ACROSS": str(a.across),
         "ARRAY_W": str(size["width"]),
         "ARRAY_H": str(size["height"]),
