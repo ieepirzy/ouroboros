@@ -29,6 +29,7 @@ from ouroboros.lower import lower_parallel  # noqa: E402
 
 BITS = 8
 TOGETHER = 8  # neurons that share control registers
+NEAR = 4  # arrays whose bit lines are merged first: two rows of two that face each other
 EDGES = {"cell_rise": "rise", "rise_transition": "rise_slew", "cell_fall": "fall", "fall_transition": "fall_slew"}
 CPP, STEP = 0.054, 0.27  # um: gate pitch, height of a row of library cells
 CELL_ROW, GROUND, GROUND_EVERY, WORD = 0.081, 0.027, 8, 0.081
@@ -257,7 +258,8 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1) -> tup
     )
     late = "" if share == 1 else SHARING.format(columns=columns, share=share, top=columns + share - 1)
     x_bits = columns + (share if share > 1 else 0)
-    merge = "" if share == 1 else MERGE.format(all=columns * share - 1, columns=columns, share=share)
+    merge = {"all": columns * share - 1, "columns": columns, "near": NEAR, "groups": share // NEAR}
+    merge = "" if share == 1 else MERGE.format(**merge)
     state = STATE if share == 1 else STATE_LATE
     return (
         f"""{merge}
@@ -322,13 +324,22 @@ STATE_LATE = """  reg first_early, shift_early;
 """
 # What the matrices that share adders need besides their arrays.
 MERGE = """
+// Of arrays that stand together. The attribute keeps synthesis, which does not know where they are, from regrouping.
+(* keep_hierarchy *)
+module any (input [{near} - 1:0] a, output q);
+  assign q = |a;
+endmodule
+
 // The matrices not in use give zeros, so any of them is the one in use.
 module merge (input clk, input [{all}:0] p, n, output reg [{columns} - 1:0] p_any, n_any);
+  wire [{columns} * {groups} - 1:0] p_near, n_near;
+  any p_or [{columns} * {groups} - 1:0] (.a(p), .q(p_near));
+  any n_or [{columns} * {groups} - 1:0] (.a(n), .q(n_near));
   genvar c;
   generate for (c = 0; c < {columns}; c = c + 1) begin
     always @(posedge clk) begin
-      p_any[c] <= |p[c * {share} +: {share}];
-      n_any[c] <= |n[c * {share} +: {share}];
+      p_any[c] <= |p_near[c * {groups} +: {groups}];
+      n_any[c] <= |n_near[c * {groups} +: {groups}];
     end
   end endgenerate
 endmodule
@@ -457,11 +468,14 @@ def main() -> None:
     )
     p.add_argument("--period-ns", type=float, default=0.7)
     p.add_argument("--across", type=int, default=0, help="arrays side by side; 0 for a square block")
+    p.add_argument("--band", type=float, default=35, help="with --share, percent of the cells' room across the middle")
     p.add_argument("--max-layer", default="M7")
     p.add_argument("--stop", choices=["simulate", "synth", "global", "detailed"], default="global")
     p.add_argument("--threads", type=int, default=2)
     p.add_argument("--out", type=Path, default=HERE / "out")
     a = p.parse_args()
+    if a.share > 1 and a.share % NEAR:
+        p.error(f"--share must be a multiple of {NEAR}")
     columns = a.inputs // a.rows
     tag = (
         f"rom_r{a.rows}_{a.inputs}x{a.neurons}"
@@ -548,6 +562,7 @@ def main() -> None:
         "ARRAYS": str(columns * a.share),
         "BANKS": str(int(a.share > 1)),
         "ACROSS": str(a.across),
+        "BAND": str(a.band),
         "ARRAY_W": str(size["width"]),
         "ARRAY_H": str(size["height"]),
     }

@@ -53,17 +53,20 @@ set n $::env(ARRAYS)
 proc up_to {step x} { return [expr {ceil(round($x / $step * 1e6) / 1e6) * $step}] }
 if {$::env(BANKS)} {
 # Many arrays for few cells: arrays are stacked without gaps, in pairs of columns that face each other. The cells stand
-# in the channel between the two, where the outputs are.
-set halo_y 0
+# in the channels between the two, where the outputs are, and in a band across the middle that joins the channels.
 set across $::env(ACROSS)
 if {$across == 0} { set across [expr {2 * max(1, round(sqrt($n * $h / $w) / 2))}] }
 while {$n % $across} { incr across 2 }
 set up [expr {$n / $across}]
 set pairs [expr {$across / 2}]
-set core_h [up_to 0.27 [expr {$up * $h}]]
-set channel [up_to 0.054 [expr {[cells_um2] / $::env(UTILIZATION) * 100 / $core_h / $pairs + 2 * $halo_x}]]
-set behind 0.54; # between the backs of two pairs
+set room [expr {[cells_um2] / $::env(UTILIZATION) * 100}]
+set in_band [expr {$pairs > 1 ? $::env(BAND) / 100.0 : 0}]
+set channel [up_to 0.054 [expr {$room * (1 - $in_band) / ($up * $h) / $pairs + 2 * $halo_x}]]
+set behind 0.108; # between the backs of two pairs, so that their input pins do not touch
 set core_w [expr {$across * $w + $pairs * ($channel + $behind)}]
+set band [expr {$pairs > 1 ? [up_to 0.27 [expr {$room * $in_band / $core_w + 2 * $halo_y}]] : 0}]
+set core_h [up_to 0.27 [expr {$up * $h + $band}]]
+puts "RESULT band_um [format %.2f $band]"
 puts "RESULT channel_um [format %.2f $channel]"
 } else {
 # Arrays stand on an even grid, with rows of cells in between.
@@ -90,7 +93,8 @@ for {set i 0} {$i < $n} {incr i} {
     set pair [expr {$i / (2 * $up)}]
     set right [expr {$i % 2}]
     set x [expr {1.08 + $behind / 2 + $pair * (2 * $w + $channel + $behind) + $right * ($w + $channel)}]
-    set y [expr {1.08 + $i % (2 * $up) / 2 * $h}]
+    set row [expr {$i % (2 * $up) / 2}]
+    set y [expr {1.08 + $row * $h + (2 * $row < $up ? 0 : $band)}]
     place_inst -name rom$i -location [list $x $y] -orientation [expr {$right ? "MY" : "R0"}] -status FIRM
     continue
   }
@@ -123,7 +127,12 @@ pdngen
 source $P/setRC.tcl
 source $P/fastroute.tcl
 place_pins -hor_layers M4 -ver_layers M5
-global_placement -density $::env(DENSITY) -routability_driven
+if {$::env(BANKS)} {
+  # Timing says at which end of the long wire the register between arrays and adders should stand.
+  global_placement -density $::env(DENSITY) -routability_driven -timing_driven
+} else {
+  global_placement -density $::env(DENSITY) -routability_driven
+}
 estimate_parasitics -placement
 repair_design
 repair_tie_fanout TIELOx1_ASAP7_75t_R/L
