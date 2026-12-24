@@ -1,4 +1,4 @@
-"""Mistakes made on purpose in a small block whose matrices share adders. The comparison must notice every one."""
+"""Mistakes made on purpose in small blocks whose matrices share adders. The comparison must notice every one."""
 
 import re
 import shutil
@@ -6,7 +6,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
+from block import pack, signed_sum, widths
+
+from ouroboros.backend import export_systemverilog
 
 HERE = Path(__file__).resolve().parent
 WAKE_UP = re.compile(r"    for \(i = 0; i < 4;.*?    end\n", re.S)
@@ -24,6 +28,24 @@ MISTAKES = {
     ),
     "two matrices get each other's clock": ("block.sv", re.compile(r"\.ck\(ck\[([12])\]\)"), r".ck(ck[3-\1])"),
 }
+SHARED = ("the matrix before is not cleared", "nothing is cleared after power-up", "one array is not connected")
+# With several activation bits per read, the activations come in behind the arrays.
+SEVERAL_BITS = {name: MISTAKES[name] for name in (*SHARED, "a matrix has the weights of another")} | {
+    "weight -1 counts like 1": ("block.sv", "& ~own", "& own"),
+    "weight -1 is off by one": ("block.sv", ".a({n, u})", ".a({2'd0, u})"),
+    "activations meet the weights of the next row": ("block.sv", "held <= waiting", "held <= x[$bits(held) - 1:0]"),
+    "sums are added one clock early": ("block.sv", "first = firsts[2]", "first = firsts[1]"),
+    "arrays get each other's activations": ("block.sv", "own = x[c *", "own = x[(1 - c) *"),
+}
+SEVERAL_PASSES = {
+    "a pass is not shifted enough": ("block.sv", "total >>> 4", "total >>> 3"),
+    "what the shift drops is lost": ("block.sv", "low <= {total[4 - 1:0], low} >> 4", "low <= 0"),
+}
+CASES = [
+    *(("1", name, mistake) for name, mistake in MISTAKES.items()),
+    *(("8", name, mistake) for name, mistake in SEVERAL_BITS.items()),
+    *(("4", name, mistake) for name, mistake in (SEVERAL_BITS | SEVERAL_PASSES).items()),
+]
 
 
 def simulate(folder: Path) -> list[str]:
@@ -34,17 +56,23 @@ def simulate(folder: Path) -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def block(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Four matrices of 32 inputs. block.py stops with an error unless they match the golden model."""
-    out = tmp_path_factory.mktemp("block")
-    options = "--rows 16 --inputs 32 --share 4 --stop simulate --out".split()
-    subprocess.run([sys.executable, HERE / "block.py", *options, out], check=True)
-    return next(out.iterdir())
+def blocks(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """Four matrices of 32 inputs, for 1, 4 and 8 activation bits per read.
+
+    block.py stops with an error unless they match the golden model.
+    """
+    made = {}
+    for take in ("1", "4", "8"):
+        out = tmp_path_factory.mktemp("block")
+        options = ["--rows", "16", "--inputs", "32", "--share", "4", "--take", take, "--stop", "simulate", "--out", out]
+        subprocess.run([sys.executable, HERE / "block.py", *options], check=True)
+        made[take] = next(out.iterdir())
+    return made
 
 
-@pytest.mark.parametrize("mistake", MISTAKES)
-def test_mistake_is_noticed(mistake: str, block: Path, tmp_path: Path) -> None:
-    name, old, new = MISTAKES[mistake]
+@pytest.mark.parametrize(("take", "mistake"), [case[::2] for case in CASES], ids=[f"{c[0]} bit: {c[1]}" for c in CASES])
+def test_mistake_is_noticed(take: str, mistake: tuple, blocks: dict[str, Path], tmp_path: Path) -> None:
+    (name, old, new), block = mistake, blocks[take]
     folder = tmp_path / "broken"
     shutil.copytree(block, folder)
     # The arrays look for their weights where block.py put them.
@@ -57,6 +85,28 @@ def test_mistake_is_noticed(mistake: str, block: Path, tmp_path: Path) -> None:
         broken = (folder / new).read_text()
     else:
         broken = old.sub(new, text) if isinstance(old, re.Pattern) else text.replace(old, new)
-    assert broken != text
+    assert broken != text, "the mistake was not made"
     (folder / name).write_text(broken)
     assert simulate(folder) != right
+
+
+@pytest.mark.parametrize("take", [2, 4, 8])
+def test_sum_of_a_read(take: int, tmp_path: Path) -> None:
+    """The tree alone, for the reads with the largest and smallest sums and for random ones."""
+    columns, rng = 5, np.random.default_rng(take)
+    most = (1 << take) - 1
+    weights = np.concatenate([rng.integers(-1, 2, (200, columns)), np.repeat([[1], [-1], [-1]], columns, axis=1)])
+    x = np.concatenate([rng.integers(0, most + 1, (200, columns)), np.repeat([[most], [most], [0]], columns, axis=1)])
+    words = np.where(weights > 0, x, np.where(weights < 0, most - x, 0))
+    ports = [pack(w, take) | pack(n, 1) << columns * take for w, n in zip(words, weights < 0, strict=True)]
+    export_systemverilog(signed_sum(columns, take), tmp_path, "tree")
+    bits = columns * (take + 1)
+    checks = "\n".join(f'    a = {bits}\'d{port}; #1 $display("%0d", q);' for port in ports)
+    q_bits = widths(1, columns, take)[1]
+    (tmp_path / "tb.v").write_text(
+        f"module tb;\n  reg [{bits - 1}:0] a;\n  wire signed [{q_bits - 1}:0] q;\n  tree dut (.a(a), .q(q));\n"
+        f"  initial begin\n{checks}\n  end\nendmodule\n"
+    )
+    subprocess.run(["iverilog", "-g2012", "-o", "tb.vvp", "tb.v", "tree.sv"], cwd=tmp_path, check=True)
+    log = subprocess.run(["vvp", "-n", "tb.vvp"], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
+    assert [int(line) for line in log.split()] == (weights * x).sum(axis=1).tolist()
