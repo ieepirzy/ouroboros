@@ -124,7 +124,7 @@ Turns per layer, on tokens the sets were not learned from:
 - **For one conversation this is 904 → 924 tokens per second**, of 955 without any waiting. At 32 per set it is 890. If the experts of a layer finish one token before the next one starts, the turns limit a chip that serves many conversations, and there the gain would be 22%.
 - **There are paths.** The experts of one layer tell 3.4 of the 8 in the next layer. Guessing from overall use gets 0.8. A token also shares 3.8 of its 8 with the token before. Both help a chip that keeps some experts in outside memory.
 
-[`record/record.sh`](record/record.sh) downloads the weights and texts, builds the recorder and runs it. `python together.py --trace trace.npz` then learns the sets. The whole recording is 22 MB and not in the repository. `together.npz` has the sets and every 8th token that they were not learned from. [`sources.json`](record/sources.json) lists the texts and their licences.
+[`record/record.sh`](record/record.sh) downloads the weights and texts, builds the recorder and runs it. Run again from nothing on the same machine, it gave exactly the same choices for the first 1,024 tokens of each text. `python together.py --trace trace.npz` then learns the sets. The whole recording is 22 MB and not in the repository. `together.npz` has the sets and every 8th token that they were not learned from. [`sources.json`](record/sources.json) lists the texts and their licences.
 
 ## Speed
 

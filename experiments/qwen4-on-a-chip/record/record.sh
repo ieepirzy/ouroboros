@@ -3,8 +3,9 @@
 #
 #   ./record.sh <work directory> [tokens per text]
 #
-# Downloads about 20 GB and needs about as much disk, 12 GB of memory, cmake, ninja, g++ and Python with numpy. The
-# default of 12,288 tokens for each of the six texts takes over an hour on 4 cores. Writes <work directory>/trace.npz.
+# Downloads about 20 GB and needs about as much disk, cmake, ninja, g++ and Python with numpy. The model takes 5.3 GB of
+# memory, and 8 GB more for weights it can read again from disk. 4 cores did 24 to 33 tokens per second, so the default
+# of 12,288 tokens for each of the six texts takes about 45 minutes. Writes <work directory>/trace.npz.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tokens=${2:-12288} chunk=1024
