@@ -1,11 +1,12 @@
-# Experiment: what it takes to put Qwen4-35B-A3B on one chip
+# Experiment: what it takes to put Qwen4-35B-A3B on a chip
 
-Run on 2026-12-24. The target is a [milestone](../../ROADMAP.md#milestone-qwen4-35b-on-one-chip). This is its first budget: how much area, how much time, and what real data says about its experts.
+Run on 2026-12-24. The target is a [milestone](../../ROADMAP.md#milestone-qwen4-35b-at-10000-tokens-per-second). This is its first budget: how much area, how much time, and what real data says about its experts. Everything before [Two dies, and beyond](#two-dies-and-beyond) is about one die that reads activations one bit at a time.
 
 **The area is an estimate built on layouts, not a layout.** The ROM blocks are [ours](../rom-block/README.md), laid out in ASAP7, a predictive 7 nm library. The data on experts is real.
 
 **Short answers**
 
+- **Two dies should reach 10,000 tokens per second for one conversation**, with blocks that read whole activations and the KV cache in HBM. More experts then cost dies, not speed: 70 B take [three](#two-dies-and-beyond), 280 B ten.
 - **The weights fit, the whole chip does not yet.** With every weight in 256-row ROM and 16 experts taking turns on each set of adders, weights take 796 mm² and the state of one conversation 10. A die the size of Taalas HC1 is 815 mm². Attention arithmetic, control, memory interface and margin are not in the 806. [Three changes](#area) would bring it to about 630.
 - **The KV cache is in memory chips beside the die.** The die holds what never changes, not what grows with the conversation. This saves 27 mm² and [costs](#the-conversation) 2 to 7% of the speed up to 131,072 tokens, depending on the memory.
 - **Sharing adders between experts works, and decides it.** If every expert has its own, the total is 1,887 mm². Blocks with 4, 8 and 16 experts per set are now [laid out](../rom-block/README.md#several-matrices-on-one-set-of-adders).
@@ -20,7 +21,9 @@ Run on 2026-12-24. The target is a [milestone](../../ROADMAP.md#milestone-qwen4-
 python usage.py          # expert usage, from usage.json
 python usage.py --fetch  # read the counters again from Hugging Face, about 2 MB
 python together.py       # which experts may share adders, from together.npz
-python budget.py         # area, time and energy
+python budget.py         # area, time and energy, one die
+python scale.py          # dies for 10,000 tokens/s, and for larger models
+pytest test_scale.py test_together.py
 
 # the two layouts in the shapes of an expert, about 3 minutes each; setup as in ../rom-block, shared blocks there too
 cd ../rom-block
@@ -155,7 +158,47 @@ In each layer nine matrix products wait for each other: two that mix the residua
 
 - **About 920 tokens per second for one conversation**, with 16 experts per set, counting matrix products only. Waiting for the KV cache takes 2 to 7% of it up to 131,072 tokens. T-Qwen4's authors measured 286 on an RTX PRO 6000. HC1 is reported at 17,000 on a model a quarter the size.
 - **Four of the nine are the mixing matrices**, 1% of the weights. With 64 rows they cost 19 mm² more and the chip does about 1,310.
-- **Feeding activations one bit at a time costs up to a factor of 8.** Taalas's patent describes a way around it, see [related-work](../../docs/related-work.md#taalas).
+- **Feeding activations one bit at a time costs up to a factor of 8.** Reading them [whole](#two-dies-and-beyond) gets it back. Taalas's patent describes another way, see [related-work](../../docs/related-work.md#taalas).
+
+## Two dies, and beyond
+
+Added on 2026-12-24. The target is now 10,000 tokens per second for one conversation, on two dies, cut between layers 20 and 21. It rests on blocks that [read whole activations](../rom-block/README.md#whole-activations-at-once), which take a product in an eighth to a tenth of the time. `scale.py` picks the depth of the arrays for each kind of matrix so that a token takes 100 µs and the area is smallest.
+
+**Qwen4 fits on two dies with room to spare.** One stack of HBM3 beside each die, weights and state only:
+
+| | |
+|---|---|
+| Area | 1,182 mm², of the 1,430 that two dies leave after 100 mm² each for the rest |
+| Time per token | 64 µs in matrix products, 26 waiting for keys and values, 10 for everything else (a guess) |
+| Energy per token | 0.54 mJ in matrix products, about 5 W at full speed, and 0.65 mJ for keys and values |
+| Crossing between the dies | once per token, about 16 KB |
+
+- **One layer works at a time.** The next token depends on the last, so one conversation cannot fill the chip. Others can use the idle layers. Memory then limits all of them together to about 78,000 tokens per second with one stack per die.
+- **Idle blocks must have their clock off.** The clock trees alone would take about 200 W if they never stopped, 40 times what the matrix products need. No block has that switch yet.
+- **A second stack per die is worth its place, four are not.** Two make the wait for keys and values half as long, which leaves 119 mm² more. For a model of this size four gain only 25 beyond that.
+
+**More experts cost area, not speed.** A token uses 8 of them however many there are. With only experts added to Qwen4, and at most 32 on each set of adders:
+
+| Parameters | Dies | Weights and state | Experts per layer |
+|---|---|---|---|
+| 35 B | 2 | 1,182 mm² | 256 |
+| 70 B | 3 | 1,871 mm² | 544 |
+| 140 B | 5 | 3,225 mm² | 1,088 |
+| 280 B | 10 | 6,220 mm² | 2,304 |
+
+Two dies hold up to about 49 B this way, or 57 B with two stacks each.
+
+**More layers and wider ones cost speed.** Published models grow in every direction. If their full attention read only 2,048 tokens, as Qwen4's does:
+
+| Model | Tokens per second | Dies, 4 stacks each |
+|---|---|---|
+| Qwen3.5-122B-A10B | 10,000 | 4 |
+| Qwen3.5-397B-A17B | 10,000 | 15 |
+| Qwen3.8-2.4T-A95B | 5,000 | 92, one layer on each |
+
+They do not have sparse attention, so this is about their size and not about running them. As published, the largest would read 6 GB per token in a conversation of 131,072 tokens, and stay below about 520 tokens per second.
+
+What this leaves open: turns for other numbers of experts assume that sets learned for them save as much as for Qwen4, above 32 weights per read the clock is a guess, 17 and 18 experts on a set of adders are not laid out, and nor is any block wider than 2,048 inputs. `test_scale.py` checks the shapes against the checkpoint and the names of the models, the turns against a simulation, and the choice of blocks against every combination.
 
 ## Limits
 
