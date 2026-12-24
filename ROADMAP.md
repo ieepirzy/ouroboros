@@ -112,16 +112,16 @@ Autoregressive generation with a small language model, starting at millions of p
 
 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) with all of its layers on one full-size die (815 mm², 7 nm class). It is a current open model with 256 experts per layer, so it tests what Phase III needs at a size where one die is within reach. It sits between the phases: it needs the op library and the ROM backend of Phase II, and the first items of Phase III.
 
-**Where it stands.** The weights and one conversation take an estimated 833 mm² in mask ROM, if 16 experts share each set of adders and weights are stored in about two bits. That is 18 mm² too much before the rest of the chip. Three known changes would bring it to about 650, two of them at a cost in quality that is not measured. The budget, its levers and its limits are in [experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md).
+**Where it stands.** The weights take an estimated 796 mm² in mask ROM, if 16 experts share each set of adders and weights are stored in about two bits. The state of one conversation takes 10 mm² of SRAM, and the KV cache is in memory chips beside the die. That leaves 9 mm² for everything else, which is not enough. Three known changes would bring the 806 to about 630, two of them at a cost in quality that is not measured. The budget, its levers and its limits are in [experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md).
 
 - [x] Lay out a ROM block whose adders serve several experts. It decides whether the model fits: without sharing it takes over 1,900 mm². [Done](experiments/rom-block/README.md#several-matrices-on-one-set-of-adders) with 4, 8 and 16 experts, 1 to 5% larger than estimated
-- [ ] Bring everything that holds weights or conversations to 700 mm² or less, so that about 100 mm² is left for the rest
+- [ ] Bring everything that holds weights or the state of a conversation to 700 mm² or less, so that about 100 mm² is left for the rest
 - [ ] A weight format this hardware can compute, with its quality measured on this model: ternary digits, and scale factors for groups of weights
 - [x] Record which experts are used together, by running the model. [Done](experiments/qwen4-on-a-chip/README.md#which-experts-are-used-together) on six kinds of text: with 16 experts per set of adders a layer needs 1.63 turns, not 1.98
 - [ ] Lay out blocks with 32 experts per set of adders. Estimated to save 39 mm² for 4% of the speed
 - [ ] The same recording on text the model writes itself
 - [ ] Ops: linear attention with a state (Gated DeltaNet), sparse attention, low-rank mixing of residual branches, top-8 routing
-- [ ] Token embedding, n-gram table (20 billion parameters, read and never multiplied) and possibly rarely used experts in memory outside the chip
+- [ ] Token embedding, n-gram table (20 billion parameters, read and never multiplied), KV cache and possibly rarely used experts in memory outside the chip, with an interface to it
 - [ ] Rows per bit line and sharing chosen per matrix by the compiler (`OPT-06`, `OPT-09`)
 - [ ] One whole layer, bit-exact against the golden model in simulation
 
