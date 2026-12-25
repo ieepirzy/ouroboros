@@ -119,7 +119,7 @@ Autoregressive generation with a small language model, starting at millions of p
 - [ ] A weight format this hardware can compute, with its quality measured on this model: ternary digits, and scale factors for groups of weights
 - [x] Record which experts are used together, by running the model. [Done](experiments/qwen4-on-a-chip/README.md#which-experts-are-used-together) on six kinds of text: with 16 experts per set of adders a layer needs 1.63 turns, not 1.98
 - [ ] Lay out blocks with 32 experts per set of adders. Estimated to save 39 mm² for 4% of the speed
-- [ ] The same recording on text the model writes itself
+- [x] The same recording on text the model writes itself. [Done](experiments/qwen4-on-a-chip/README.md#when-the-model-writes): sets of experts learned from both need 1.62 turns there and 1.64 in reading
 - [ ] Ops: linear attention with a state (Gated DeltaNet), sparse attention, low-rank mixing of residual branches, top-8 routing
 - [ ] Token embedding, n-gram table (20 billion parameters, read and never multiplied), KV cache and possibly rarely used experts in memory outside the chip, with an interface to it
 - [ ] Rows per bit line and sharing chosen per matrix by the compiler (`OPT-06`, `OPT-09`)

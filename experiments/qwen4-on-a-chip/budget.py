@@ -126,6 +126,7 @@ FIVE_LEVELS = 16.8 / (16.8 + 75.1)  # the share of T-Qwen4's expert weights with
 EXPERT_BITS = 1.69 * (1 - FIVE_LEVELS) + 2.5 * FIVE_LEVELS  # stored bits per expert weight, scale factors included
 HALF = EXPERTS // 2
 BROAD = ("unsloth", "bartowski")  # the two texts that spread their use most evenly
+WAITS = ("by use", "by pairs", "by pairs, new kind", "writing, by pairs", "writing, by pairs of both")
 
 
 def experts(share: int, digits: int | None = None) -> list[Matrix]:
@@ -200,22 +201,22 @@ def main() -> None:
     state = STATE_BYTES / 2**20 / SRAM_MIB_PER_MM2
     print(f"\nAlways used {always:.0f} mm², state of one conversation {state:.0f} mm², KV cache outside\n")
     found = measured()
-    waits = {name: {1: np.eye(PER_TOKEN + 1)[1]} | found[name] for name in ("by use", "by pairs", "by pairs, new kind")}
+    waits = {name: {1: np.eye(PER_TOKEN + 1)[1]} | found[name] for name in WAITS}
     print("Experts per  Experts   Everything  Left on    Turns per layer, sets formed")
-    print(f"adder set    mm²       mm²         {DIE_MM2} mm²    " + "".join(f"{name:>20}" for name in waits))
+    print(f"adder set    mm²       mm²         {DIE_MM2} mm²    " + "".join(f"{name:>27}" for name in waits))
     for share in waits["by use"]:
         area = mm2(experts(share))
         total = area + always + state
-        row = "".join(f"{mean(by_share[share]):20.2f}" for by_share in waits.values())
+        row = "".join(f"{mean(by_share[share]):27.2f}" for by_share in waits.values())
         print(f"{share:<13}{area:<10.0f}{total:<12.0f}{DIE_MM2 - total:<11.0f}{row}")
 
     print("\nOne conversation, matrix products only (tokens/s)")
-    print(f"{'':33}no waiting" + "".join(f"{name:>20}" for name in waits))
+    print(f"{'':33}no waiting" + "".join(f"{name:>27}" for name in waits))
     for share in waits["by use"]:
         for rows in (256, 64):
             often = [waits["by use"][1]] + [by_share[share] for by_share in waits.values()]
             ideal, *speeds = (1e6 / token_us(shares, rows, share) for shares in often)
-            row = "".join(f"{speed:20.0f}" for speed in speeds)
+            row = "".join(f"{speed:27.0f}" for speed in speeds)
             print(f"  {share:2} per set, mixing at {rows:3} rows {ideal:11.0f}{row}")
     mixing = [m for m in ALWAYS if m.name.startswith("Mixing before")]
     print(f"  mixing at 64 rows costs {mm2([replace(m, rows=64) for m in mixing]) - mm2(mixing):.0f} mm²")
@@ -229,7 +230,7 @@ def main() -> None:
     print(f"  these three together: {mm2(experts(32, 1)) + nine + state:.0f} mm²")
     print(f"  the less used half of the experts in memory outside the chip: {-mm2(experts(16)) / 2:.0f} mm²")
     kept = {f"{name}, half chosen on the same text": covered(usage[name], hottest(usage[name], HALF)) for name in BROAD}
-    kept["our recording, half chosen on other tokens"] = covered(*recorded())
+    kept |= {name: covered(*use_and_half) for name, use_and_half in recorded().items()}
     for name, share in kept.items():
         away = PER_TOKEN * LAYERS * (1 - share)
         megabytes = away * sum(m.weights for m in experts(1)) / LAYERS / EXPERTS * EXPERT_BITS / 8e6
