@@ -13,14 +13,14 @@ Run on 2026-12-24. The target is a [milestone](../../ROADMAP.md#milestone-qwen4-
 - **Weights must be about two bits.** The budget uses the formats of a published version of this model that is 5.8 points below the original on average over six benchmarks. With 27 levels for the experts too, they alone would take 1,397 mm².
 - **The hottest experts are not hot enough for logic.** On broad text the 8 hottest of 256 do 12 to 15% of the work. In logic they would take 186 mm².
 - **Which experts are hot depends on the text.** The 64 hottest per layer on one broad text do 50% of the expert work there, and 43% on the other.
-- **Which experts are chosen together is not random, and the chip can use that.** We ran the model and recorded its choices. If experts that are often chosen together get different adders, a layer needs 1.63 turns, not 1.98. That makes [32 experts per set](#which-experts-are-used-together) affordable: 39 mm² less, 4% slower.
+- **Which experts are chosen together is not random, and the chip can use that.** We ran the model and recorded its choices. If experts that are often chosen together get different adders, a layer needs 1.63 turns, not 1.98. It also holds [when the model writes](#when-the-model-writes), with 1.62. That makes [32 experts per set](#which-experts-are-used-together) affordable: 39 mm² less, 4% slower.
 
 ## How to run it
 
 ```sh
 python usage.py          # expert usage, from usage.json
 python usage.py --fetch  # read the counters again from Hugging Face, about 2 MB
-python together.py       # which experts may share adders, from together.npz
+python together.py       # which experts may share adders, from our recordings
 python budget.py         # area, time and energy, one die
 python scale.py          # dies for 10,000 tokens/s, and for larger models
 pytest test_scale.py test_together.py
@@ -75,7 +75,7 @@ What would make room for the rest, from the 806 mm²:
 
 | Lever | Saves | Price |
 |---|---|---|
-| Leave the less used half of the experts outside the chip | 292 mm² | A token needs 66 to 85 of its 320 experts from there, 50 to 60 MB. They also need hardware that can compute any expert |
+| Leave the less used half of the experts outside the chip | 292 mm² | A token needs 66 to 95 of its 320 experts from there, 48 to 69 MB, if the half is chosen on text [read and written](#when-the-model-writes). They also need hardware that can compute any expert |
 | Every expert ternary, none with five levels | 82 mm² | Quality, not measured |
 | Nine levels, not 27, for what every token uses | 63 mm² | Quality, not measured |
 | 32 experts per set, not 16 | 39 mm² | 4% of the speed. Not laid out yet |
@@ -132,7 +132,7 @@ Share of all expert uses that goes to the hottest experts of each layer. Now cho
 
 ## Which experts are used together
 
-Published usage does not say which experts are chosen for the same token, so we ran the model and recorded it: 73,728 tokens, all 40 layers, 8 experts each. Six kinds of text, 12,288 tokens of each: Wikipedia in English, Finnish and Chinese, code, mathematics with solutions, and chat.
+Published usage does not say which experts are chosen for the same token, so we ran the model and recorded it, first while it reads: 73,728 tokens, all 40 layers, 8 experts each. Six kinds of text, 12,288 tokens of each: Wikipedia in English, Finnish and Chinese, code, mathematics with solutions, and chat.
 
 Experts that share adders should rarely be chosen together. `together.py` counts, for every two experts of a layer, how many tokens use both. Then it swaps experts between sets as long as that leaves fewer such pairs inside a set. Every expert of a layer has the same shape, so this changes what is in the ROM and nothing else.
 
@@ -150,7 +150,25 @@ Turns per layer, on tokens the sets were not learned from:
 - **For one conversation this is 904 → 924 tokens per second**, of 955 without any waiting. At 32 per set it is 890. If the experts of a layer finish one token before the next one starts, the turns limit a chip that serves many conversations, and there the gain would be 22%.
 - **There are paths.** The experts of one layer tell 3.4 of the 8 in the next layer. Guessing from overall use gets 0.8. A token also shares 3.8 of its 8 with the token before. Both help a chip that keeps some experts in outside memory.
 
-[`record/record.sh`](record/record.sh) downloads the weights and texts, builds the recorder and runs it. Run again from nothing on the same machine, it gave exactly the same choices for the first 1,024 tokens of each text. `python together.py --trace trace.npz` then learns the sets. The whole recording is 22 MB and not in the repository. `together.npz` has the sets and every 8th token that they were not learned from. [`sources.json`](record/sources.json) lists the texts and their licences.
+### When the model writes
+
+A chip would mostly compute text the model writes itself. So it also answered 36 [questions](record/questions.txt), six each about knowledge, code and mathematics, in Finnish and Chinese, and as chat. That gave 63,360 tokens, 80% of them reasoning before the answer.
+
+Turns per layer, on tokens the sets were not learned from:
+
+| Experts per set | Writing, sets from reading | Writing, sets from both | Reading, sets from both |
+|---|---|---|---|
+| 8 | 1.27 | 1.21 | 1.23 |
+| **16** | **1.70** | **1.62** | **1.64** |
+| 32 | 2.27 | 2.21 | 2.23 |
+
+- **Sets learned from reading still work.** They need 1.70 turns, where sets balanced only by use need 1.99. The six kinds of questions are between 1.66 and 1.73.
+- **Sets learned from both are as good as before on both.** Reading loses 0.01 turns. So the speeds here, which assume 1.63, stand if the chip is made with those.
+- **Which experts are popular does change.** The half used most in reading does 74% of the work there, and 64% in writing. If that half were on the die and the rest outside, a token would need 115 experts from outside, not 85. With a half chosen on both it is 95 in reading and 73 in writing.
+
+### The recording
+
+[`record/record.sh`](record/record.sh) downloads the weights and texts, builds the recorder and runs it. Run again from nothing on the same machine, it gave exactly the same choices for the first 1,024 tokens of each text. The answers are drawn at random and we recorded them in several runs, so running it again gives other answers. `python together.py --trace trace.npz` then learns the sets. The whole recording is 42 MB and not in the repository. `together.npz` and `written.npz` have the sets and every 8th token that they were not learned from. [`sources.json`](record/sources.json) lists the texts and their licences.
 
 ## Speed
 
@@ -208,7 +226,7 @@ What this leaves open: turns for other numbers of experts assume that sets learn
 - **Shared blocks hold ternary weights only.** For five and 27 levels the budget repeats them per digit. 32 experts per set continues the trend of 4 to 16.
 - **Blocks are one layout each, 64 neurons**, in a library no foundry has. Matrices with 256, 4,096 and 8,192 inputs are outside what we have laid out.
 - **The power assumes that a block without work has its clock off.** Blocks that read whole activations are laid out with [a switch](../rom-block/README.md#a-switch-for-the-clock) that does it. The one-bit blocks are not. The wires that bring the clock to every block are not counted.
-- **The recorded model reads, it does not write.** All six texts were written by others. The long reasoning of the model itself, probably most of what a chip would compute, is not among them.
+- **The recorded answers are short.** They stop at 2,048 tokens, which cut off 22 of the 36, 16 of them still reasoning.
 - **The recorded weights are T-Qwen4's, not the original's**, with sequences of 1,024 tokens. With another publisher's 2-bit weights 81% of the choices were the same, and sets learned from one did as well on the other. That check is not in this repository.
 - **Not in the area:** attention arithmetic, softmax, norms, control, wiring between blocks, input and output, spare rows, test logic.
 - **Not in the time:** attention itself, moving data between blocks, reading the n-gram table. The KV cache is only in [its own table](#the-conversation).

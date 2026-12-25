@@ -4,11 +4,12 @@ Experts that share a set of adders take turns. When a token needs several of one
 are often chosen for the same token belong in different sets. Every expert of a layer has the same shape, so which ones
 share a set changes the contents of the ROM and nothing else.
 
-together.npz has what the tables need: sets learned from the router choices of the running model, and a sample of
-choices they were not learned from. record/ makes the whole recording.
+together.npz has what the tables need: sets learned from the router choices of the running model while it reads, and a
+sample of choices they were not learned from. written.npz has the choices for text the model writes itself, and sets
+learned from both. record/ makes the whole recording.
 
-    python together.py                    # the tables in the README, from together.npz
-    python together.py --trace trace.npz  # learn from a whole recording, write together.npz, a few minutes
+    python together.py                    # the tables in the README, from the two files
+    python together.py --trace trace.npz  # learn from a whole recording, write the two files, a few minutes
 """
 
 import argparse
@@ -19,8 +20,9 @@ import numpy as np
 from usage import EXPERTS, LAYERS, PER_TOKEN, hottest
 
 FILE = Path(__file__).resolve().parent / "together.npz"
+WRITTEN = FILE.with_name("written.npz")
 SHARES = (2, 4, 8, 16, 32)  # experts per set
-SAMPLE = 8  # together.npz keeps every 8th token that the sets were not learned from
+SAMPLE = 8  # the files keep every 8th token that the sets were not learned from
 MOST = PER_TOKEN + 1
 
 
@@ -84,10 +86,20 @@ def by_pairs(together: np.ndarray, share: int) -> np.ndarray:
         sets[a], sets[b] = sets[b], sets[a]
 
 
-def learn_layer(per_kind: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
-    """per_kind: pairs in the first half and in all of each kind of text. Returns sharings x (1 + kinds) x experts."""
-    half, whole = per_kind
-    lessons = [half.sum(0)] + [whole.sum(0) - own for own in whole]
+def equally(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The sum of two counts by pairs(), as if both had as many tokens. Whole numbers, so that nothing is rounded."""
+    a, b = a.astype(np.float64), b.astype(np.float64)
+    return a * np.trace(b) + b * np.trace(a)
+
+
+def learn_layer(counts: tuple[np.ndarray, np.ndarray, np.ndarray]) -> np.ndarray:
+    """counts: pairs in the first half of each kind of text, in all of it, and in each half of the written answers.
+
+    Returns sharings x lessons x experts. The lessons: the first halves, all kinds but one for each kind, and the first
+    halves together with each half of the answers.
+    """
+    half, whole, written = counts
+    lessons = [half.sum(0)] + [whole.sum(0) - own for own in whole] + [equally(half.sum(0), own) for own in written]
     return np.array([[by_pairs(lesson, share) for lesson in lessons] for share in SHARES], dtype=np.uint8)
 
 
@@ -95,23 +107,41 @@ def learn(path: Path) -> None:
     with np.load(path) as trace:
         kinds = [name for name in trace.files if "/" not in name]
         chosen = np.stack([trace[kind] for kind in kinds])
-    if chosen.shape[2:] != (LAYERS, PER_TOKEN) or not np.diff(np.sort(chosen, axis=3).astype(int), axis=3).all():
-        raise SystemExit(f"{path}: not {PER_TOKEN} different experts for every token and layer")
+        writes = [name for name in trace.files if name.startswith("written/") and name.count("/") == 1]
+        written = np.concatenate([trace[name] for name in writes])
+        lengths = [trace[name.replace("/", "/lengths/")] for name in writes]
+    for part in (chosen, written):
+        if part.shape[-2:] != (LAYERS, PER_TOKEN) or not np.diff(np.sort(part).astype(int)).all():
+            raise SystemExit(f"{path}: not {PER_TOKEN} different experts for every token and layer")
     cut = chosen.shape[1] // 2
+    kind = np.repeat(np.arange(len(writes)), [n.sum() for n in lengths])
+    half = np.concatenate([np.repeat(np.arange(len(n)) % 2, n) for n in lengths])  # whole answers, in turn
     lessons = []
     for layer in range(LAYERS):
         first = np.array([pairs(tokens[:cut, layer]) for tokens in chosen])
-        lessons.append((first, first + np.array([pairs(tokens[cut:, layer]) for tokens in chosen])))
+        whole = first + np.array([pairs(tokens[cut:, layer]) for tokens in chosen])
+        lessons.append((first, whole, np.array([pairs(written[half == own, layer]) for own in (0, 1)])))
     with ProcessPoolExecutor() as pool:
         sets = np.stack(list(pool.map(learn_layer, lessons)), axis=2)
+    sets, both = sets[:, : 1 + len(kinds)], sets[:, 1 + len(kinds) :]
     np.savez_compressed(
         FILE,
         kinds=kinds,
-        used=np.array([np.diag(first.sum(0)) for first, _ in lessons], dtype=np.int32),
+        used=np.array([np.diag(first.sum(0)) for first, _, _ in lessons], dtype=np.int32),
         sets=sets,
         unseen=np.sort(chosen[:, cut::SAMPLE], axis=3),
     )
+    np.savez_compressed(
+        WRITTEN,
+        kinds=[name.split("/")[1] for name in writes],
+        used=np.array([[np.diag(own) for own in answers] for _, _, answers in lessons], np.int32).swapaxes(0, 1),
+        sets=both,
+        chosen=np.sort(written[::SAMPLE], axis=2),
+        kind=kind[::SAMPLE].astype(np.uint8),
+        half=half[::SAMPLE].astype(np.uint8),
+    )
     print(f"Learned from {cut * len(kinds):,} tokens, or all {chosen.shape[1]:,} of each of five kinds")
+    print(f"and from {' or '.join(f'{(half == own).sum():,}' for own in (0, 1))} tokens the model wrote")
     paths(chosen, cut)
 
 
@@ -146,14 +176,54 @@ def measured() -> dict[str, dict[int, np.ndarray]]:
             result[f"by pairs, no {kind} seen"][share] = often(tokens, own)
     new = [result[f"by pairs, no {kind} seen"] for kind in kinds]
     result["by pairs, new kind"] = {share: np.mean([shares[share] for shares in new], axis=0) for share in SHARES}
-    return result
+    return result | measured_writing(flat, used, sets[:, 0])
 
 
-def recorded() -> tuple[np.ndarray, np.ndarray]:
-    """Use of each expert per layer in the tokens not learned from, and the half used most in those learned from."""
+def measured_writing(read: np.ndarray, used: np.ndarray, learned: np.ndarray) -> dict[str, dict[int, np.ndarray]]:
+    """The same on text the model writes, for sets learned from reading, and from reading and other answers."""
+    with np.load(WRITTEN) as data:
+        chosen, kind, half, kinds, both = (data[name] for name in ("chosen", "kind", "half", "kinds", "sets"))
+
+    def halves(on: list[np.ndarray]) -> dict[int, np.ndarray]:
+        """on: the tokens for sets learned from each half of the answers."""
+        return {
+            share: np.mean([often(tokens, own) for tokens, own in zip(on, sets, strict=True)], axis=0)
+            for share, sets in zip(SHARES, both, strict=True)
+        }
+
+    pairs_of_reading = dict(zip(SHARES, learned, strict=True))
+    return {
+        "writing, by use": {s: often(chosen, np.array([by_use(use, s) for use in used])) for s in SHARES},
+        "writing, by pairs": {s: often(chosen, sets) for s, sets in pairs_of_reading.items()},
+        **{
+            f"writing {name}, by pairs": {s: often(chosen[kind == n], sets) for s, sets in pairs_of_reading.items()}
+            for n, name in enumerate(kinds)
+        },
+        "writing, by pairs of both": halves([chosen[half != own] for own in (0, 1)]),
+        "reading, by pairs of both": halves([read, read]),
+    }
+
+
+def recorded() -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Use of each expert per layer in tokens not learned from, and the half used most in those learned from."""
+
+    def use(tokens: np.ndarray) -> np.ndarray:
+        return np.array([ones(tokens[:, layer]).mean(0) for layer in range(LAYERS)])
+
     with np.load(FILE) as data:
-        unseen, used = data["unseen"].reshape(-1, LAYERS, PER_TOKEN), data["used"]
-    return np.array([ones(unseen[:, layer]).mean(0) for layer in range(LAYERS)]), hottest(used, EXPERTS // 2)
+        reading, used = use(data["unseen"].reshape(-1, LAYERS, PER_TOKEN)), data["used"]
+    with np.load(WRITTEN) as data:
+        chosen, half, wrote = data["chosen"], data["half"], data["used"]
+    from_reading = hottest(used, EXPERTS // 2)
+    # One set of layers for each half of the answers.
+    from_both = np.concatenate([hottest(used / used.sum(1)[0] + own / own.sum(1)[0], EXPERTS // 2) for own in wrote])
+    other_answers = np.concatenate([use(chosen[half != own]) for own in (0, 1)])
+    return {
+        "reading, half chosen on reading": (reading, from_reading),
+        "writing, half chosen on reading": (use(chosen), from_reading),
+        "reading, half chosen on both": (np.concatenate([reading, reading]), from_both),
+        "writing, half chosen on both": (other_answers, from_both),
+    }
 
 
 def report() -> None:
