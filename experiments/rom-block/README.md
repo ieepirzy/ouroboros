@@ -145,7 +145,7 @@ The one-bit block with 64 rows has 2,560 inputs, so the last comparison is rough
 - **It takes less energy too**, 1.5 to 3.3 times. A word line now falls once per activation, not once per activation bit that is 1. An activation of 0 no longer saves a read, so real activations will move these numbers. These are uniform between 0 and 255.
 - **It makes the heat denser**, because the same work is done sooner. Busy without a break at their own clocks, the blocks alone make 4.1 to 4.4 W/mm², the shared ones 1.0 and 1.7.
 - **Wiring sets the clock with 64 rows.** 32 weights per neuron and clock use 70% of the tracks, and the clock goes from 1.17 ns placed to 1.41 routed. With 8 weights this does not happen.
-- **A clock that never stops would cost more than the work.** The clock tree of these blocks alone takes 0.10 to 0.40 W/mm² at 1 GHz, busy or not. Registers add to that. Nothing here switches it off yet.
+- **A clock that never stops would cost more than the work.** The clock tree of these blocks alone takes 0.10 to 0.40 W/mm² at 1 GHz, busy or not. Registers add to that. The [switch below](#a-switch-for-the-clock) stops it.
 
 ```sh
 python block.py --take 8 --rows 256 --inputs 2048 --utilization 85 --period-ns 1.1 --max-layer M9
@@ -156,6 +156,34 @@ python energy.py out/<case>       # for each
 ```
 
 Checked as above: every matrix against its golden result before mapping, one or two random products on the placed gates, with and without delays, and mistakes made on purpose. Three things differ. In the largest shared block the clock reaches some arrays with 162 ps edges, a little beyond the 154 we simulated in SPICE. The gates were simulated at a 4 ns clock, so the clocks above rest on timing analysis. And the registers start from known values, all 0 in one run and all 1 in the other, because the simulator kept one sign bit unknown that does not depend on its start. 2 and 4 bits at once also work, but are not laid out.
+
+## A switch for the clock
+
+Added on 2026-12-25. On a chip that writes one conversation, nearly every block waits nearly all the time. With `--switch`, one clock gate at the input of a block lets the clock through from the start of a product until its last sum is in the totals. Then everything stands still, and the result stays until the next start. The same blocks as above, both ways:
+
+| Inputs | Rows | Matrices | One clock, without and with | Waiting without | Waiting with |
+|---|---|---|---|---|---|
+| 2,048 | 256 | 1 | 1.11, 1.14 ns | 3.09 W/mm² | 0.0010 W/mm² |
+| 2,048 | 256 | 16 | 1.05, 1.10 ns | 0.27 W/mm² | 0.0002 W/mm² |
+| 512 | 256 | 16 | 0.84, 0.89 ns | 0.65 W/mm² | 0.0005 W/mm² |
+| 2,048 | 64 | 1 | 1.41, 1.31 ns | 3.48 W/mm² | 0.0004 W/mm² |
+
+W/mm² at 1 GHz, without leakage. The gates leak another 0.0002 to 0.0010 W/mm² at 25 °C.
+
+- **A block that waits without a switch takes 26 to 63% of what a busy one takes.** With one matrix it goes on reading row after row. With 16, arrays that are not chosen already get no clock, but registers and clock tree run on.
+- **With a switch, one wire and one gate still tick**, 8 to 14 fF. Even the registers that decide when to stop run on the switched clock.
+- **It costs little.** A product takes the same number of clocks, and the same energy within 1%. The blocks with 256 rows have the same size, and clocks 3 to 6% longer. With one placement of each, some of that may be chance.
+- **The block with 64 rows is 7% larger with a switch**, 0.1192 µm² per weight, and has a shorter clock. As densely filled as the one without, it did not work: its wiring is crowded, and the router led single clock wires around the crowd, over 200 ps too late in the worst case.
+- **The switch does not set the clock.** It has to know half a clock ahead whether to open. At 1.1 ns that leaves 157, 33, 213 and 114 ps, in the order of the table.
+- **Blocks that share adders must be woken once after power-up.** Each matrix is chosen for one clock, with `start` held, which clears what its arrays give. Without a clock that would not happen.
+
+```sh
+python block.py --take 8 --switch ...    # and the options above, with --utilization 70 for 64 rows
+python energy.py out/<case>              # also measures a block that waits, with or without a switch
+pytest test_block.py -k switch           # mistakes made on purpose in the switch, all noticed
+```
+
+`block.py` counts the clocks that a block gets for each product, and there is not one too many. Then it lets the block wait while the inputs go on changing, and checks that the clock stands still and the result is the same afterwards.
 
 ## What would change the answer
 
