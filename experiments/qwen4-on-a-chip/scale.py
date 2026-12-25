@@ -37,23 +37,33 @@ from together import mean, measured
 VOCABULARY = 248320
 HBM_GB_S = MEMORY_GB_S["one stack of HBM3"]
 
-# Laid out, whole activations: (rows, inputs, matrices, µm² of the block per weight, clock in ns, fJ per weight and
-# activation, W/mm² of the clock tree at 1 GHz)
+# Laid out, whole activations, with a switch for the clock: (rows, inputs, matrices, µm² of the block per weight, clock
+# in ns, fJ per weight and activation, W/mm² at 1 GHz of a block that waits, without the switch and with it)
+# The block without a switch is 7% smaller with 64 rows. What it takes is spread over the area of the one with it.
 WHOLE = [
-    (256, 2048, 1, 5509.1 / 131072, 1.108, 53.0, 0.399),
-    (64, 2048, 1, 14611.7 / 131072, 1.413, 41.2, 0.240),
-    (256, 2048, 16, 31469.2 / 2097152, 1.054, 64.9, 0.100),
-    (256, 512, 16, 8364.5 / 524288, 0.840, 92.7, 0.212),
+    (256, 2048, 1, 5509.1 / 131072, 1.138, 53.1, 3.09, 0.00095),
+    (64, 2048, 1, 15627.5 / 131072, 1.312, 40.8, 3.25, 0.00039),
+    (256, 2048, 16, 31469.2 / 2097152, 1.099, 64.5, 0.273, 0.0002),
+    (256, 512, 16, 8364.5 / 524288, 0.891, 92.6, 0.648, 0.00049),
 ]
 ALONE, SHARED = [w for w in WHOLE if w[2] == 1], [w for w in WHOLE if w[2] > 1]
 ROWS = (16, 32, 64, 128, 256)
 # What the arrays take per weight falls with their depth. Drawn with 64 and 256 rows, the others are on that line.
 PER_ROW, DEEP = np.polyfit([1 / rows for rows in ARRAY], list(ARRAY.values()), 1)
-WHOLE_READ, WHOLE_NEURON = np.polyfit(
-    [inputs / rows for rows, inputs, *_ in ALONE],
-    [(total - ARRAY[rows]) * inputs for rows, inputs, _, total, *_ in ALONE],
-    1,
-)
+
+
+def beside_arrays() -> np.ndarray:
+    """µm² outside the arrays per neuron: for each weight read at once, and besides. All blocks count the same."""
+    terms, found = [], []
+    for rows, inputs, share, total, *_ in WHOLE:
+        read = inputs / rows
+        merging = read * (PER_MERGED / share + PER_MATRIX) if share > 1 else 0
+        terms.append(np.array([read, 1]) / share / (total * inputs))
+        found.append(((total - ARRAY[rows]) * inputs - merging) / (total * inputs))
+    return np.linalg.lstsq(np.array(terms), np.array(found), rcond=None)[0]
+
+
+WHOLE_READ, WHOLE_NEURON = beside_arrays()
 ARRAY_CLOCK = 1.1  # ns, the fastest the arrays were simulated at
 
 # Guesses.
@@ -250,9 +260,9 @@ def with_experts(billions: float) -> list[Model]:
     return [m for m in found if m]
 
 
-def power(model: Model, plan: Plan) -> tuple[float, float, float]:
-    """Joules per token in matrix products, watts of the clock trees if none is ever off, watts that the arrays leak."""
-    joules = always = held = 0.0
+def power(model: Model, plan: Plan) -> tuple[float, float, float, float]:
+    """Joules per token in products, watts of blocks that all wait, without switches and with, watts the arrays leak."""
+    joules = without = switched = held = 0.0
     chosen = {kind: (rows, take) for kind, rows, take in plan.chosen}
     for kind, (matrices, _) in model.parts().items():
         rows, take = chosen[kind]
@@ -260,12 +270,13 @@ def power(model: Model, plan: Plan) -> tuple[float, float, float]:
             # Between and beyond the layouts: on a line through 1 / inputs if shared, through the depth if not.
             x, laid = (1 / m.inputs, SHARED) if m.share > 1 else (rows, ALONE)
             at = [1 / w[1] if m.share > 1 else w[0] for w in laid]
-            energy, clock = (np.polyval(np.polyfit(at, [w[i] for w in laid], 1), x) for i in (5, 6))
+            energy, *waiting = (np.polyval(np.polyfit(at, [w[i] for w in laid], 1), x) for i in (5, 6, 7))
             part = model.used / model.experts if m.share > 1 else 1
             joules += m.weights * m.digits * part * energy * 1e-15 * (1 if take == BITS else 126 / 53)
-            always += mm2(m, rows, take) * clock / clock_ns(m, rows, take)
+            ghz_mm2 = mm2(m, rows, take) / clock_ns(m, rows, take)
+            without, switched = without + ghz_mm2 * waiting[0], switched + ghz_mm2 * waiting[1]
             held += m.weights * (m.digits + SCALE_BITS / GROUP)
-    return joules, always, held * LEAK_W
+    return joules, without, switched, held * LEAK_W
 
 
 def main() -> None:
@@ -281,12 +292,14 @@ def main() -> None:
     print("\nQwen4 at 10,000 tokens/s for one conversation")
     for stacks in (1, 2, 4):
         dies, area, plan = smallest(QWEN4, stacks=stacks)
-        joules, always, leak = power(QWEN4, plan)
+        joules, without, switched, leak = power(QWEN4, plan)
         moved = QWEN4.cache_bytes(PICKED) * 8 * MEMORY_PJ_PER_BIT * 1e-12
         print(f"  {stacks} stacks of HBM3 per die: {dies} dies, {area:.0f} mm² for weights and state")
         print(f"    {plan.us:.0f} µs of products, {waiting_us(QWEN4, stacks, dies):.0f} µs for the rest")
         print(f"    {joules * 1e3:.2f} mJ in products, {moved * 1e3:.2f} for keys and values, arrays leak {leak:.1f} W")
-        print(f"    clock trees that never stop: {always:.0f} W, against {joules * 1e4:.0f} W for the products")
+        print(
+            f"    products {joules * 1e4:.1f} W. Blocks that wait: {without:.0f} W, or {switched:.2f} W with switches"
+        )
         print("    rows, bits per read: " + ", ".join(f"{k} {rows}, {take}" for k, rows, take in plan.chosen))
         fastest = plans(QWEN4)[0].us + waiting_us(QWEN4, stacks, dies)
         print(f"    with any number of dies at most {1e6 / fastest:,.0f} tokens/s")
@@ -310,9 +323,10 @@ def main() -> None:
             found = smallest(model, speed, stacks)
             text = "not possible"
             if found:
-                joules, always, leak = power(model, found[2])
+                joules, without, switched, leak = power(model, found[2])
                 text = f"{found[0]:3} dies, {found[1]:6.0f} mm², {joules * speed:3.0f} W in products, "
-                text += f"arrays leak {leak:.0f} W, clock trees that never stop {always / 1e3:.1f} kW"
+                text += f"arrays leak {leak:.0f} W, blocks that wait {without / 1e3:.1f} kW, "
+                text += f"or {switched:.0f} W with switches"
             print(f"  {model.name}, {speed:,} tokens/s, {stacks} stacks per die: {text}")
         slow = 1e6 / waiting_us(model, 4, model.layers, 131072)
         print(f"    reading all of 131,072 tokens instead, 4 stacks: never above {slow:.0f} tokens/s")

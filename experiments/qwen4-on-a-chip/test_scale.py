@@ -11,6 +11,7 @@ from scale import (
     QWEN4,
     ROWS,
     VOCABULARY,
+    WHOLE,
     by_chance,
     dies_for,
     largest,
@@ -38,6 +39,14 @@ def test_one_bit_per_read_costs_what_budget_says():
     for m in ALWAYS + experts(16):
         for rows, *_ in LAYOUTS:
             assert mm2(m, rows, 1) == pytest.approx(replace(m, rows=rows).mm2, rel=1e-6)
+
+
+def test_area_is_that_of_the_layouts():
+    for rows, inputs, share, laid_out, *_ in WHOLE:
+        block = Matrix("", inputs, 1, 1, digits=1, share=share)
+        without_scales = mm2(block, rows, BITS) - mm2(replace(block, digits=0), rows, BITS)
+        # Scale factors take one more running total per neuron.
+        assert without_scales * 1e6 / inputs == pytest.approx(laid_out, rel=0.03)
 
 
 def test_turns_by_chance_match_a_simulation():
