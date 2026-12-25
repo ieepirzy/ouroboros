@@ -3,7 +3,24 @@
 from collections import Counter
 
 import numpy as np
-from together import EXPERTS, FILE, LAYERS, PER_TOKEN, SHARES, by_pairs, by_use, often, pairs, turns
+import together
+from together import (
+    EXPERTS,
+    FILE,
+    LAYERS,
+    PER_TOKEN,
+    SHARES,
+    WRITTEN,
+    by_pairs,
+    by_use,
+    equally,
+    learn_layer,
+    mean,
+    measured,
+    often,
+    pairs,
+    turns,
+)
 
 
 def choices(rng: np.random.Generator, tokens: int) -> np.ndarray:
@@ -43,6 +60,28 @@ def test_pairs_find_sets_that_never_wait():
     assert turns(chosen[10_000:], sets).mean() < 1.01
 
 
+def test_equally_ignores_which_has_more_tokens():
+    a, b = (pairs(choices(np.random.default_rng(seed), 400)) for seed in (4, 5))
+    assert (equally(a, 3 * b) == 3 * equally(a, b)).all()
+    assert (equally(a, b) == equally(b, a)).all()
+
+
+def test_sets_learned_from_both_serve_both(monkeypatch):
+    """Reading uses one half of the experts and writing the other. Each token takes one from each of 8 hidden sets.
+
+    By chance it would be 2 turns. Swapping two experts at a time stops a little above the 1 that is possible.
+    """
+    monkeypatch.setattr(together, "SHARES", (16,))
+    rng = np.random.default_rng(6)
+    hidden = rng.permutation(EXPERTS).reshape(2, 8, 16)
+    read, *written = (hidden[n, np.arange(8), rng.integers(0, 16, (8000, 8))].astype(np.uint8) for n in (0, 1, 1))
+    count = pairs(read)[None]
+    ((from_reading, _, *both),) = learn_layer((count, count, np.array([pairs(own[:4000]) for own in written])))
+    assert turns(read, from_reading).mean() < 1.01 and turns(written[0], from_reading).mean() > 1.9
+    for sets in both:
+        assert max(turns(tokens, sets).mean() for tokens in (read, *written)) < 1.2
+
+
 def test_recorded_choices_and_sets_are_whole():
     with np.load(FILE) as data:
         unseen, sets, used = data["unseen"], data["sets"], data["used"]
@@ -53,3 +92,24 @@ def test_recorded_choices_and_sets_are_whole():
         for layers in learned.reshape(-1, EXPERTS):
             assert (np.bincount(layers) == share).all()
     assert abs(often(unseen[0], sets[0, 0]).sum() - 1) < 1e-9 and unseen.shape[2] == LAYERS
+
+
+def test_written_answers_and_sets_are_whole():
+    with np.load(WRITTEN) as data:
+        chosen, kind, half, kinds, sets, used = (data[n] for n in ("chosen", "kind", "half", "kinds", "sets", "used"))
+    assert (np.diff(chosen.astype(int), axis=2) > 0).all() and chosen.shape[1:] == (LAYERS, PER_TOKEN)
+    assert set(kind) == set(range(len(kinds))) and len(kind) == len(half) == len(chosen)
+    for own, use in enumerate(used):
+        assert len(set(use.sum(1))) == 1  # as many uses in every layer
+        assert abs(use[0].sum() / PER_TOKEN / together.SAMPLE / (half == own).sum() - 1) < 0.01
+    for share, halves in zip(SHARES, sets, strict=True):
+        for layers in halves.reshape(-1, EXPERTS):
+            assert (np.bincount(layers) == share).all()
+
+
+def test_no_answer_is_measured_with_sets_that_have_seen_it():
+    with np.load(WRITTEN) as data:
+        chosen, half, sets = data["chosen"], data["half"], data["sets"][SHARES.index(16)]
+    seen, new = (np.mean([mean(often(chosen[(half == own) == same], sets[own])) for own in (0, 1)]) for same in (1, 0))
+    assert seen < new - 0.02
+    assert abs(mean(measured()["writing, by pairs of both"][16]) - new) < 1e-9
