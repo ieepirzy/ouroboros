@@ -16,6 +16,8 @@ from scale import (
     dies_for,
     largest,
     mm2,
+    most_nine_levels,
+    nine_levels,
     plans,
     product_us,
     smallest,
@@ -91,6 +93,36 @@ def test_largest_is_the_largest():
     one_more = replace(model, experts=model.experts + 16)
     assert smallest(model)[0] == 2
     assert smallest(one_more)[0] == 3
+
+
+def test_formats_change_digits_and_not_weights():
+    better = nine_levels(1, rest=4)
+    assert better.weights == pytest.approx(QWEN4.weights)
+    digits = {
+        kind: sum(m.weights * m.digits for m in matrices) / sum(m.weights for m in matrices)
+        for kind, (matrices, _) in better.parts().items()
+    }
+    # The expert that every token uses is among the experts here.
+    alone = [m for m in better.parts()["experts"][0] if m.share == 1]
+    assert digits["attention, in"] == digits["mixing, up"] == digits["output head"] == 4
+    assert digits["router"] == 6
+    mixers = replace(better, mixers=5).parts()
+    assert {m.digits for kind in ("mixing, down", "mixing, up") for m in mixers[kind][0]} == {5}
+    assert {m.digits for m in mixers["attention, in"][0]} == {4}
+    assert {m.digits for m in alone} == {4}
+    assert {m.digits for m in better.parts()["experts"][0] if m.share > 1 and m.weights} == {2}
+
+
+def test_two_digits_take_twice_the_adders_and_arrays():
+    one, two = (Matrix("", 2048, 1024, 256, digits, share=16) for digits in (1, 2))
+    none = Matrix("", 2048, 1024, 256, 0, share=16)  # what scale factors take
+    assert mm2(two, 256, BITS) - mm2(none, 256, BITS) == pytest.approx(2 * (mm2(one, 256, BITS) - mm2(none, 256, BITS)))
+
+
+@pytest.mark.parametrize("stacks", [1, 2])
+def test_most_nine_levels_is_the_most(stacks):
+    part = most_nine_levels(stacks)
+    assert smallest(nine_levels(part), stacks=stacks)[0] == 2 < smallest(nine_levels(part + 0.01), stacks=stacks)[0]
 
 
 def test_too_fast_is_not_possible():

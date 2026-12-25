@@ -88,6 +88,10 @@ class Model:
     kv: int  # heads that keep keys and values
     sets: int = 16  # of adders for the experts of a layer
     mixing: bool = True  # Qwen4's mixing of four residual branches, and the index of its sparse attention
+    # Ternary digits per weight of the experts, and how many of the weights have them. T-Qwen4's as a default.
+    formats: tuple[tuple[int, float], ...] = ((1, 1 - FIVE_LEVELS), (2, FIVE_LEVELS))
+    rest: int = 3  # digits per weight of what every token uses
+    mixers: int = 0  # digits per weight of the mixing matrices, if not the same
 
     def parts(self) -> dict[str, tuple[list[Matrix], float]]:
         """Matrices by kind, and how many products of that kind wait for each other. Shapes as in budget.py."""
@@ -111,12 +115,19 @@ class Model:
             found["mixing, down"] = ([Matrix("down", 4 * d, 256, times), Matrix("weights", 4 * d, 4, 2 * n)], times)
             found["mixing, up"] = ([Matrix("up", 256, 4 * d, times)], times)
         share = self.experts // self.sets
-        experts = [Matrix("shared, up", d, 2 * self.expert + 1, n), Matrix("shared, down", self.expert, d, n)]
-        for digits, copies in ((1, n * self.experts * (1 - FIVE_LEVELS)), (2, n * self.experts * FIVE_LEVELS)):
+        experts = [
+            Matrix("shared, up", d, 2 * self.expert + 1, n, self.rest),
+            Matrix("shared, down", self.expert, d, n, self.rest),
+        ]
+        for digits, part in self.formats:
+            copies = n * self.experts * part
             experts += [
                 Matrix("up", d, 2 * self.expert, copies, digits, share=share),
                 Matrix("down", self.expert, d, copies, digits, share=share),
             ]
+        for kind, (matrices, times) in found.items():
+            digits = self.mixers if self.mixers and kind.startswith("mixing") else self.rest
+            found[kind] = ([replace(m, digits=digits) if m.digits == 3 else m for m in matrices], times)
         # The down product of one turn overlaps with the up product of the next.
         found["experts"] = (experts, n * (1 + turns(self.experts, self.sets, self.used)))
         return found
@@ -251,6 +262,21 @@ def largest(dies: int, stacks: int, sets: int, most: int = 32) -> Model | None:
     return replace(QWEN4, experts=sets * low, sets=sets) if low else None
 
 
+def nine_levels(part: float, rest: int = 3) -> Model:
+    """Qwen4 with this part of the expert weights at nine levels, two digits, and the others ternary."""
+    return replace(QWEN4, formats=((1, 1 - part), (2, part)), rest=rest)
+
+
+def most_nine_levels(stacks: int, rest: int = 3, dies: int = 2) -> float:
+    """The largest part of the expert weights, in whole percent, that can have nine levels on this many dies."""
+    low, high = 0, 100
+    while low < high:
+        middle = (low + high + 1) // 2
+        found = smallest(nine_levels(middle / 100, rest), stacks=stacks)
+        low, high = (middle, high) if found and found[0] <= dies else (low, middle - 1)
+    return low / 100
+
+
 def with_experts(billions: float) -> list[Model]:
     """Qwen4 with only more experts, 16 to 32 on each set of adders."""
     found = []
@@ -303,6 +329,34 @@ def main() -> None:
         print("    rows, bits per read: " + ", ".join(f"{k} {rows}, {take}" for k, rows, take in plan.chosen))
         fastest = plans(QWEN4)[0].us + waiting_us(QWEN4, stacks, dies)
         print(f"    with any number of dies at most {1e6 / fastest:,.0f} tokens/s")
+
+    print("\nQwen4 with better weights: digits per expert weight, digits of the rest, mm² and dies")
+    print("  stacks per die, experts on each set of adders:   1, 16      2, 16      2, 32")
+    ternii = replace(QWEN4, formats=((2, 1 - 26 / 120), (3, 26 / 120)))  # 27 levels in the down matrices of 26 layers
+    for name, model in (
+        ("T-Qwen4 8.9 GB, as so far", QWEN4),
+        ("half of the experts at 9 levels", nine_levels(0.5)),
+        ("all experts at 9 levels", nine_levels(1)),
+        ("all experts at 9, the rest at 81", nine_levels(1, 4)),
+        ("Ternii TR2.54-GK", ternii),
+    ):
+        digits = sum(digits * part for digits, part in model.formats)
+        found = [smallest(replace(model, sets=sets), stacks=stacks) for stacks, sets in ((1, 16), (2, 16), (2, 8))]
+        print(f"  {name:34} {digits:.2f}  {model.rest}   " + "   ".join(f"{f[1]:5.0f} {f[0]}" + " " for f in found))
+    for stacks in (1, 2):
+        most = ", ".join(f"{most_nine_levels(stacks, rest):.0%} if the rest has {3**rest}" for rest in (2, 3, 4))
+        print(f"  on 2 dies with {stacks} stacks each, experts at 9 levels: {most}")
+
+    # Ternii's kind of mix, with as many matrices at 27 levels as fit.
+    for part in range(30, -1, -1):
+        found = smallest(replace(QWEN4, formats=((2, 1 - part / 100), (3, part / 100)), sets=8), stacks=2)
+        if found[0] <= 2:
+            break
+    print(f"  on 2 dies with 2 stacks each and 32 experts per set: {part}% at 27 levels, the others at 9")
+
+    for mixers in (3, 4, 6):
+        dies, area, _ = smallest(replace(nine_levels(1), sets=8, mixers=mixers), stacks=2)
+        print(f"    all at 9 levels and mixing matrices with {mixers} digits: {area:.0f} mm² on {dies} dies")
 
     print("\nThe largest Qwen4 with only more experts, up to 32 on each set of adders")
     for dies in (2, 3, 4):

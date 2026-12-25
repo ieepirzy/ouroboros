@@ -45,7 +45,7 @@ python block.py --rows 256 --inputs 2048 --utilization 88 --period-ns 1.4 --max-
 
 `budget.py` stops if its shapes do not add up to the checkpoint's 56,823,261,808 parameters.
 
-**Weights.** [T-Qwen4](https://huggingface.co/TernaryNet/T-Qwen4-35B-A3B-GGUF) stores most expert weights as ternary, 18% of them with five levels, and the rest of the model with 27 levels. By its authors' own tests it averages 81.8 over six benchmarks, against 87.6 for the original. Five levels are two ternary digits and 27 are three, so our ternary cell can hold all of it.
+**Weights.** [T-Qwen4](https://huggingface.co/TernaryNet/T-Qwen4-35B-A3B-GGUF) stores most expert weights as ternary, 18% of them with five levels, and the rest of the model with 27 levels. By its authors' own tests it averages 81.8 over six benchmarks, against 87.6 for the original. Five levels are two ternary digits and 27 are three, so our ternary cell can hold all of it. They expect [transformed inputs](#better-weights), though, which we noticed later.
 
 ## Area
 
@@ -202,8 +202,47 @@ The areas follow a line through the four blocks laid out with whole activations,
 
 What this leaves open: turns for other numbers of experts assume that sets learned for them save as much as for Qwen4, above 32 weights per read the clock is a guess, 17 and 18 experts on a set of adders are not laid out, and nor is any block wider than 2,048 inputs. `test_scale.py` checks the shapes against the checkpoint and the names of the models, the turns against a simulation, and the choice of blocks against every combination.
 
+## Better weights
+
+Added on 2026-12-25. Everything above is sized for the 8.9 GB file of T-Qwen4. Its makers measure 81.8 for it, an average of six benchmarks, against 87.6 for the original. The next step is weights that lose less and still fit on two dies at 10,000 tokens per second.
+
+**A mistake first: T-Qwen4's weights would not work on this chip as they are.** They expect inputs that went through sign flips and a Walsh-Hadamard transform, in blocks of 256, 512 or 1,024. The file lists 567 tensors that need it, among them all experts, and TernaryNet's llama.cpp applies it before each product. We had read the shapes and number formats in that file and missed the list. Neither the area nor the time above includes such a transform. Weights made without one avoid the question.
+
+**Published results.** The losses are the publishers' own, each on other benchmarks, so they compare only roughly:
+
+| Weights | Experts | Bits per weight | Against the original |
+|---|---|---|---|
+| [T-Qwen4, 8.9 GB](https://huggingface.co/TernaryNet/T-Qwen4-35B-A3B-GGUF) | ternary, some with five levels | 2.1 | 81.8, not 87.6 |
+| T-Qwen4, 9.8 GB | the same, more with five levels | 2.3 | 83.6, not 87.6 |
+| [GSQ-RCO Q3_K_XXS](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) | mostly Q2_K, four levels | 3.0 | 77.0, not 79.4 |
+| GSQ-RCO Q3_K | Q2_K and Q3_K, four and eight levels | 3.5 | 79.3, not 79.4 |
+| [Ternii TR2.54-GK](https://huggingface.co/Ternii/Qwen4-35B-A3B-TR2.54-GK-GGUF) | nine levels, 27 in 22% | 3.5 in the experts | 84.5, not 85.2, without thinking |
+
+Ternii's is the closest to what this chip computes: whole numbers of nine or 27 levels, one scale per 128 weights, no transform. It was made without retraining. Its loss is within the noise of its tests, but none of them lets the model think first. T-Qwen4's largest loss, 10 points, is on a programming benchmark with room for long answers.
+
+**What fits.** A weight takes one ternary digit for three levels, two for nine and three for 27. T-Qwen4's five levels already need two digits, so nine cost nothing more. Area of weights and state in mm², and dies:
+
+| Experts | Digits per weight | 1 stack per die | 2 stacks | 2 stacks, 32 experts per set |
+|---|---|---|---|---|
+| T-Qwen4, 8.9 GB | 1.18 | 1,157 on 2 | 1,045 on 2 | 1,002 on 2 |
+| Half at nine levels, half ternary | 1.50 | 1,310 on 2 | 1,199 on 2 | 1,143 on 2 |
+| **All at nine levels** | 2.00 | 1,553 on 3 | 1,441 on 3 | **1,366 on 2** |
+| Ternii's mix | 2.22 | 1,658 on 3 | 1,546 on 3 | 1,462 on 3 |
+
+What every token uses is counted with 27 levels in all of them. Two dies have room for 1,430 mm². The formula is up to 3% off for single blocks, which is 40 mm² here, so the close cases could go either way.
+
+- **With 16 experts on each set of adders, all expert weights at nine levels just miss two dies**, by 11 mm², if each die has two stacks of memory. With one stack 74% of them can have nine.
+- **With 32, all of them fit, and 14% can have 27.** That is close to Ternii's mix, which has 22%. No block with 32 is laid out yet.
+- **27 or 81 levels for the rest?** 81 would leave only 72% of the experts at nine, with 16 per set and two stacks. T-Qwen4's two files use the same formats for everything but the experts, and the larger one does better. So the experts seem to deserve the area.
+- **The mixing matrices are the expensive part of the rest.** They are 1% of the weights, but stand in shallow arrays because four of the nine products that wait for each other are theirs. Each digit more for them alone takes 48 mm². Ternii keeps them at 8 bits, six digits, which would take a third die.
+
+**What to measure first.** Ternii's weights with thinking on, beside the original: how far their predictions are apart on the original's own reasoning, how many answers finish, and how long they are. If they hold up, the next step is the same kind of weights in the mix that fits. This needs a GPU with about 80 GB or more.
+
+The areas are from `scale.py`, the losses from the publishers' pages. The levels of Ternii's file and the list of transformed tensors are from the headers of the two files, read on 2026-12-25.
+
 ## Limits
 
+- **T-Qwen4's weights expect transformed inputs**, which nothing here provides. See [Better weights](#better-weights).
 - **Scale factors are an estimate**, and the least certain large number here. T-Qwen4 has one per 128 weights. We count 8 bits of ROM and one more running total per neuron for them.
 - **Shared blocks hold ternary weights only.** For five and 27 levels the budget repeats them per digit. 32 experts per set continues the trend of 4 to 16.
 - **Blocks are one layout each, 64 neurons**, in a library no foundry has. Matrices with 256, 4,096 and 8,192 inputs are outside what we have laid out.

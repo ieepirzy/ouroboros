@@ -120,9 +120,11 @@ Autoregressive generation with a small language model, starting at millions of p
 - [x] Read whole activations instead of one bit at a time. [Done](experiments/rom-block/README.md#whole-activations-at-once): 8 to 10 times faster, for 1.1 times the area where 16 matrices share adders
 - [x] A switch that turns off the clock of a block without work. [Done](experiments/rom-block/README.md#a-switch-for-the-clock): a block that waits takes over a thousand times less
 - [ ] Attention arithmetic, control and the interfaces to HBM and the other die, in 100 mm² per die and 10 µs per token
-- [ ] A weight format this hardware can compute, with its quality measured on this model: ternary digits, and scale factors for groups of weights
+- [ ] Weights that this hardware can compute and that lose little: nine levels for the experts, 27 for the rest, one scale per 128 weights, no transform. T-Qwen4's need one and lose about 6 points. [What fits, and what others measured](experiments/qwen4-on-a-chip/README.md#better-weights)
+  - [ ] Measure Ternii's nine-level weights with thinking on, beside the original
+  - [ ] The same kind of weights in the mix that fits on two dies
 - [x] Record which experts are used together, by running the model. [Done](experiments/qwen4-on-a-chip/README.md#which-experts-are-used-together) on six kinds of text: with 16 experts per set of adders a layer needs 1.63 turns, not 1.98
-- [ ] Lay out blocks with 32 experts per set of adders. Estimated to save 39 mm² for 4% of the speed on one die. The next doublings need 17 or 18
+- [ ] Lay out blocks with 32 experts per set of adders. By estimate, all expert weights at nine levels fit on two dies only with these. The next doublings need 17 or 18
 - [ ] The same recording on text the model writes itself
 - [ ] Ops: linear attention with a state (Gated DeltaNet), sparse attention, low-rank mixing of residual branches, top-8 routing
 - [ ] Token embedding, n-gram table (20 billion parameters, read and never multiplied), KV cache and possibly rarely used experts in memory outside the chip, with an interface to it
