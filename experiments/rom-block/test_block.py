@@ -59,12 +59,35 @@ ALONE = {name: SEVERAL_BITS[name] for name in ("weight -1 counts like 1", "weigh
     ),
     "arrays get each other's activations": SEVERAL_BITS["arrays get each other's activations"],
 }
-BLOCKS = {"1": ("1", "4"), "4": ("4", "4"), "8": ("8", "4"), "8, one matrix": ("8", "1")}  # bits per read, matrices
+# With a switch, the number of clocks that a product gets is compared too.
+SWITCHED = {
+    "the clock stops one clock early": ("block.sv", "reg [2:0] finishing", "reg [1:0] finishing"),
+    "the clock stops one clock late": ("block.sv", "reg [2:0] finishing", "reg [3:0] finishing"),
+    "the clock never stops": ("block.sv", ".ENA(start | running | |finishing)", ".ENA(1'b1)"),
+    "a start does not switch the clock on": ("block.sv", ".ENA(start | ", ".ENA("),
+    "a start does not keep the clock on": ("block.sv", "running <= start | ", "running <= "),
+    "matrices are cleared without a clock": ("tb.v", "start <= #55 1;", ""),
+    "the matrix before is not cleared": MISTAKES["the matrix before is not cleared"],
+}
+SWITCHED_PASSES = {
+    "the clock stops after the first pass": ("block.sv", "pass == 1", "pass == 0"),
+    "the passes are not counted from the start": ("block.sv", "pass <= start ? 0 : ", "pass <= "),
+}
+BLOCKS = {  # bits per read, matrices, further options
+    "1": ("1", "4"),
+    "4": ("4", "4"),
+    "8": ("8", "4"),
+    "8, one matrix": ("8", "1"),
+    "4, switch": ("4", "4", "--switch"),
+    "8, switch": ("8", "4", "--switch"),
+}
 CASES = [
     *(("1", name, mistake) for name, mistake in MISTAKES.items()),
     *(("8", name, mistake) for name, mistake in SEVERAL_BITS.items()),
     *(("4", name, mistake) for name, mistake in (SEVERAL_BITS | SEVERAL_PASSES).items()),
     *(("8, one matrix", name, mistake) for name, mistake in ALONE.items()),
+    *(("4, switch", name, mistake) for name, mistake in (SWITCHED | SWITCHED_PASSES).items()),
+    *(("8, switch", name, mistake) for name, mistake in SWITCHED.items()),
 ]
 
 
@@ -72,7 +95,7 @@ def simulate(folder: Path) -> list[str]:
     build = ["iverilog", "-g2012", "-DROM_DELAY=1", "-s", "tb", "-o", "tb.vvp"]
     subprocess.run([*build, "tb.v", "models.v", "block.sv", "rom16x64.v"], cwd=folder, check=True)
     log = subprocess.run(["vvp", "-n", "tb.vvp"], cwd=folder, check=True, capture_output=True, text=True).stdout
-    return [line for line in log.splitlines() if line.startswith("y ")]
+    return [line for line in log.splitlines() if line.startswith(("y ", "clocks "))]
 
 
 @pytest.fixture(scope="module")
@@ -82,7 +105,7 @@ def blocks(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     block.py stops with an error unless they match the golden model.
     """
     made = {}
-    for name, (take, share) in BLOCKS.items():
+    for name, (take, share, *further) in BLOCKS.items():
         out = tmp_path_factory.mktemp("block")
         options = [
             "--rows",
@@ -97,6 +120,7 @@ def blocks(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
             "simulate",
             "--out",
             out,
+            *further,
         ]
         subprocess.run([sys.executable, HERE / "block.py", *options], check=True)
         made[name] = next(out.iterdir())
@@ -112,7 +136,8 @@ def test_mistake_is_noticed(kind: str, mistake: tuple, blocks: dict[str, Path], 
     model = folder / "rom16x64.v"
     model.write_text(model.read_text().replace(str(block), str(folder)))
     right = simulate(folder)
-    assert len(right) == (5 if BLOCKS[kind][1] == "4" else 2)
+    # Every product once. With a switch also after a pause, and each time with the clocks so far.
+    assert len(right) == (5 if BLOCKS[kind][1] == "4" else 2) * (4 if "--switch" in BLOCKS[kind] else 1)
     text = (folder / name).read_text()
     if old is None:
         broken = (folder / new).read_text()

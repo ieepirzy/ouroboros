@@ -36,6 +36,7 @@ BITS = 8
 TOGETHER = 8  # neurons that share control registers
 HOLD_FOR = 16  # neurons that share the registers with whole activations
 IN_TIME = 28  # when a tree should be done, in the units of tree.py, about 22 ps
+PAUSE = 20  # clocks between products in the check of the clock switch
 NEAR = 4  # arrays whose bit lines are merged first: two rows of two that face each other
 EDGES = {"cell_rise": "rise", "rise_transition": "rise_slew", "cell_fall": "fall", "fall_transition": "fall_slew"}
 CPP, STEP = 0.054, 0.27  # um: gate pitch, height of a row of library cells
@@ -281,7 +282,9 @@ def signed_sum(columns: int, take: int) -> ModuleOp:
     return module
 
 
-def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: int = 1) -> tuple[str, int, int]:
+def top(
+    name: str, rows: int, neurons: int, columns: int, share: int = 1, take: int = 1, switch: bool = False
+) -> tuple[str, int, int]:
     """The block around the arrays, in SystemVerilog. Returns it with the widths of a total and of one row's sum.
 
     A read is for `take` bits of the activations. With one, that bit decides whether the array reads at all. With more,
@@ -289,7 +292,11 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: 
 
     With `share`, that many matrices take turns on the adders. Port x then also says which one, one-hot, above the
     activation bits.
+
+    With `switch`, the clock of the whole block stands still from the last sum of a product to the next start, and the
+    totals stay as they are. Before its first use, a block then needs one start.
     """
+    clock = "live" if switch else "clk"
     total, s = widths(rows, columns, take)
     inputs, outputs = pins(rows, neurons)
     groups = rows // 8
@@ -301,7 +308,7 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: 
         else:
             read = "1'b1" if share == 1 else f"chosen[{e}]"
         links = [
-            f".ck({'clk' if share == 1 else f'ck[{e}]'})",
+            f".ck({clock if share == 1 else f'ck[{e}]'})",
             f".x({read})",
             *(f".g{i}(g[{i}])" for i in range(groups)),
             *(f".l{i}(l[{i}]{'' if share == 1 else f' & chosen[{e}]'})" for i in range(8)),
@@ -314,7 +321,7 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: 
         wires = "\n".join(
             f"  wire [{columns * share - 1}:0] p{i}_a, n{i}_a;\n"
             f"  wire [{columns - 1}:0] p{i}_w, n{i}_w;\n"
-            f"  merge merge{i} (.clk(clk), .p(p{i}_a), .n(n{i}_a), .p_any(p{i}_w), .n_any(n{i}_w));"
+            f"  merge merge{i} (.clk({clock}), .p(p{i}_a), .n(n{i}_a), .p_any(p{i}_w), .n_any(n{i}_w));"
             for i in range(neurons)
         )
     each = total + BITS - take
@@ -324,13 +331,13 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: 
         return f".x(held[{i // HOLD_FOR * x_bits} +: {x_bits}]), " if take > 1 else ""
 
     adders = "\n".join(
-        f"  neuron neuron{i} (.clk(clk), .shifted(shifted), .p(p{i}_w), .n(n{i}_w), {words(i)}"
+        f"  neuron neuron{i} (.clk({clock}), .shifted(shifted), .p(p{i}_w), .n(n{i}_w), {words(i)}"
         f".first(first[{i // TOGETHER}]), .shift(shift[{i // TOGETHER}]), "
         f".y(y[{(i + 1) * each - 1}:{i * each}]));"
         for i in range(neurons)
     )
     x_top = x_bits + (share if share > 1 else 0) - 1
-    late = "" if share == 1 else SHARING.format(columns=x_bits, share=share, top=x_top)
+    late = "" if share == 1 else SHARING.format(columns=x_bits, share=share, top=x_top, clock=clock)
     merge = {"all": columns * share - 1, "columns": columns, "near": NEAR, "groups": share // NEAR}
     merge = "" if share == 1 else MERGE.format(**merge)
     if take == 1:
@@ -338,7 +345,7 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: 
             columns=columns - 1, total=total, top=total - 1, s=s - 1, rows=rows, low=BITS - 2, y=each - 1
         )
         state = "output reg first, shift);\n" + (STATE if share == 1 else STATE_LATE)
-        gate, comes = GATE, "one clock later the sums are added up. x carries one activation bit"
+        gate, comes = GATE.format(clock=clock), "one clock later the sums are added up. x carries one activation bit"
     else:
         # What signed_sum leaves to take off, for all rows. If one pass is all, it is where the total starts.
         less, signs = columns << take, f"{{{take}{{total[{total - 1}]}}}}"
@@ -352,15 +359,22 @@ def top(name: str, rows: int, neurons: int, columns: int, share: int = 1, take: 
         )  # fmt: skip
         state = STATE_WORDS.format(late=1 + (share > 1))
         state += STATE_SHIFT if take < BITS else "  assign shift = 1'b0;\n"
-        gate = GATE if take < BITS else "  wire shifted = 1'b0;\n"
+        gate = GATE.format(clock=clock) if take < BITS else "  wire shifted = 1'b0;\n"
         comes = f"{2 + (share > 1)} clocks later the sums are added up. x carries {take} activation bits"
         source = f"x[{x_bits - 1}:0]"
         if share > 1:
-            late += HOLD_FIRST.format(bits=x_bits, source=source)
+            late += HOLD_FIRST.format(bits=x_bits, source=source, clock=clock)
             source = "merging"
         copies = math.ceil(neurons / HOLD_FOR)
-        late += HOLD.format(top=copies * x_bits - 1, bits=x_bits, last=copies - 1, source=source)
+        late += HOLD.format(top=copies * x_bits - 1, bits=x_bits, last=copies - 1, source=source, clock=clock)
         merge += HOLD_MODULE
+    again, switching = "l[7]", ""
+    if switch:
+        again, passes = "l[7] & ~done", BITS // take
+        counting = (
+            PASSES.format(top=passes.bit_length() - 2, last=passes - 1) if passes > 1 else "  wire done = last;\n"
+        )
+        switching = "  wire live;\n" + counting + SWITCH.format(late=late_clocks(share, take) - 1)
     return (
         f"""{merge}
 {neuron}
@@ -376,13 +390,13 @@ module mlp (input clk, start, input [{x_top}:0] x, output [{neurons * each - 1}:
   reg fresh;
   wire last = l[7] & g[{groups - 1}];
   wire top_row = l[0] & g[0];
-  always @(negedge clk) begin
-    l <= start ? 8'd1 : {{l[6:0], l[7]}};
+{switching}  always @(negedge {clock}) begin
+    l <= start ? 8'd1 : {{l[6:0], {again}}};
     g <= start ? {groups}'d1 : l[7] ? {{g[{groups - 2}:0], g[{groups - 1}]}} : g;
     fresh <= start | fresh & ~last;
   end
   wire [{(neurons - 1) // TOGETHER}:0] first, shift;
-  row_state state [{(neurons - 1) // TOGETHER}:0] (.clk(clk), .top_row(top_row), .fresh(fresh), .first(first),
+  row_state state [{(neurons - 1) // TOGETHER}:0] (.clk({clock}), .top_row(top_row), .fresh(fresh), .first(first),
     .shift(shift));
 {gate}{late}{wires}
 {chr(10).join(arrays)}
@@ -457,7 +471,7 @@ STATE_SHIFT = """  reg [$bits(firsts) - 1:0] shifts;
   assign shift = shifts[$bits(firsts) - 1];
 """
 GATE = """  wire shifted;
-  ICGx1_ASAP7_75t_R gate (.CLK(clk), .ENA(shift[0]), .SE(1'b0), .GCLK(shifted));
+  ICGx1_ASAP7_75t_R gate (.CLK({clock}), .ENA(shift[0]), .SE(1'b0), .GCLK(shifted));
 """
 # The activations of a row wait until the arrays have read its weights, and longer if matrices share.
 HOLD_MODULE = """
@@ -468,10 +482,10 @@ module hold #(parameter BITS = 1) (input clk, input [BITS - 1:0] x, output reg [
 endmodule
 """.replace("{neurons}", str(HOLD_FOR))
 HOLD = """  wire [{top}:0] held;
-  hold #({bits}) holds [{last}:0] (.clk(clk), .x({source}), .held(held));
+  hold #({bits}) holds [{last}:0] (.clk({clock}), .x({source}), .held(held));
 """
 HOLD_FIRST = """  wire [{bits} - 1:0] merging;
-  hold #({bits}) wait_for_merge (.clk(clk), .x({source}), .held(merging));
+  hold #({bits}) wait_for_merge (.clk({clock}), .x({source}), .held(merging));
 """
 # What the matrices that share adders need besides their arrays.
 MERGE = """
@@ -500,16 +514,30 @@ SHARING = """
   // reads nothing, which clears its outputs. So after power-up, each has to be chosen once before its zeros count.
   wire [{share} - 1:0] chosen = x[{top}:{columns}];
   reg [{share} - 1:0] recent;
-  always @(negedge clk) recent <= chosen;
+  always @(negedge {clock}) recent <= chosen;
   wire [{share} - 1:0] ck;
-  ICGx1_ASAP7_75t_R turn [{share} - 1:0] (.CLK(clk), .ENA(chosen | recent), .SE(1'b0), .GCLK(ck));
+  ICGx1_ASAP7_75t_R turn [{share} - 1:0] (.CLK({clock}), .ENA(chosen | recent), .SE(1'b0), .GCLK(ck));
+"""
+# The clock of a block that has work. What says so runs on that clock as well, so only the gate is left when it stops.
+# After the last row nothing is selected, and the clock goes on until the last sum is in the totals.
+SWITCH = """  reg running;
+  reg [{late}:0] finishing;
+  always @(negedge live) begin
+    running <= start | running & ~done;
+    finishing <= {{finishing, running}};
+  end
+  ICGx5_ASAP7_75t_R clock_switch (.CLK(clk), .ENA(start | running | |finishing), .SE(1'b0), .GCLK(live));
+"""
+PASSES = """  reg [{top}:0] pass;
+  wire done = last & pass == {last};
+  always @(negedge live) pass <= start ? 0 : pass + last;
 """
 
 TESTBENCH = """`timescale 1ps/1ps
 module tb;
   // The clock starts high. An unknown clock gate would else count as an edge and clear what is not clear.
   reg clk = 1, start = 0, done = 0;
-  reg [{late}:0] show = 0;
+{count}  reg [{late}:0] show = 0;
   reg [{c}:0] x = 0, stimulus [0:{last}];
   wire [{y}:0] y;
   integer i;
@@ -518,17 +546,17 @@ module tb;
   always @(negedge clk) begin
     show <= {{show, done}};
     if (show[{late}]) $display("y %h", y);
-  end
+{show_count}  end
   initial begin
     {annotate}
     $readmemh("{hex}", stimulus);
     repeat (4) @(negedge clk);
 {wake}    // start comes one clock before the first row, and x with its row.
     for (i = 0; i <= {last} + 1; i = i + 1) begin
-      if (i == {warm_up}) begin {dump} end
-      start <= #{input_delay} i % {clocks} == 0 && i < {last};
+{show_held}      if (i == {warm_up}) begin {dump} end
+      start <= #{input_delay} i % {period} == 0 && i < {last};
       if (i > 0) x <= #{input_delay} stimulus[i - 1];
-      done <= i > 0 && i % {clocks} == 0;
+      done <= i > 0 && i % {period} == {finished};
       @(negedge clk);
     end
     done <= 0;
@@ -539,19 +567,27 @@ endmodule
 """
 # Choosing each matrix for a clock clears what its arrays give after power-up.
 WAKE = """    for (i = 0; i < {share}; i = i + 1) begin
-      x <= #{input_delay} 1 << ({columns} + i);
+{start}      x <= #{input_delay} 1 << ({columns} + i);
       @(negedge clk);
     end
 """
-# The one library cell that has no simulation model.
-MODELS = """`timescale 1ps/1ps
-module ICGx1_ASAP7_75t_R (GCLK, ENA, SE, CLK);
+# The library cells that have no simulation model. An unknown gate gives no clock. Passed on, it would count as an edge
+# and clear what a real one may not.
+MODELS = "`timescale 1ps/1ps\n" + "".join(
+    f"""module {cell}_ASAP7_75t_R (GCLK, ENA, SE, CLK);
   output GCLK; input ENA, SE, CLK; reg on;
   always @* if (!CLK) on = ENA | SE;
-  assign GCLK = CLK & on;
+  assign GCLK = CLK & (on === 1'b1);
   specify (CLK => GCLK) = 0; endspecify
 endmodule
 """
+    for cell in ("ICGx1", "ICGx5")
+)
+
+
+def late_clocks(share: int, take: int) -> int:
+    """From the read of a row until it is in the totals."""
+    return 1 + (share > 1) + (take > 1)
 
 
 def pack(values: np.ndarray, width: int) -> int:
@@ -585,19 +621,42 @@ def testbench(
     chosen: list[int] | None = None,
     share: int = 1,
     take: int = 1,
+    switch: bool = False,
+    pause: np.ndarray | None = None,
 ) -> str:
+    """`pause` has the words on port x between two products, and after the last.
+
+    A block with a switch must then still show the result when the next product starts, and says how many clocks it got.
+    """
+    clocks, x_bits, late = BITS // take * rows, x.shape[1] // rows * take, late_clocks(share, take) - 1
     words = stimulus(x, rows, chosen, take)
-    x_bits = x.shape[1] // rows * take
+    pause = [] if pause is None else [int(word) for word in pause]
+    words = [word for i in range(0, len(words), clocks) for word in words[i : i + clocks] + pause]
+    period = clocks + len(pause)
+    counted = switch and pause
     (out / "x.hex").write_text("".join(f"{v:x}\n" for v in words))
     return TESTBENCH.format(
         c=x_bits + (share if share > 1 else 0) - 1,
-        late=(share > 1) + (take > 1),
-        wake=WAKE.format(share=share, columns=x_bits, input_delay=input_delay) if share > 1 else "",
+        late=late,
+        wake=WAKE.format(
+            share=share,
+            columns=x_bits,
+            input_delay=input_delay,
+            start=f"      start <= #{input_delay} 1;\n" if switch else "",
+        )
+        if share > 1
+        else "",
         last=len(words) - 1,
         y=y_bits - 1,
         clock=clock,
         hex=out / "x.hex",
-        clocks=BITS // take * rows,
+        period=period,
+        finished=clocks % period,
+        count="  integer clocks = 0;\n  always @(posedge dut.live) clocks <= clocks + 1;\n" if counted else "",
+        show_count='    if (show[{0}]) $display("clocks %0d", clocks);\n'.format(late) if counted else "",
+        show_held=f'      if (i > 0 && i % {period} == 0) $display("y %h\\nclocks %0d", y, clocks);\n'
+        if counted
+        else "",
         annotate=annotate,
         dump=dump,
         warm_up=warm_up,
@@ -609,6 +668,11 @@ def results(log: str) -> list[int]:
     return [int(line[2:], 16) for line in log.splitlines() if line.startswith("y ") and "x" not in line.lower()]
 
 
+def clocks_used(log: str) -> list[int]:
+    """How often the clock of a block with a switch ticked between two results: during a product, during a pause, ..."""
+    return np.diff([int(line[7:]) for line in log.splitlines() if line.startswith("clocks ")]).tolist()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--library", type=Path, default=LOGIC / "platforms/asap7")
@@ -618,6 +682,7 @@ def main() -> None:
     p.add_argument("--neurons", type=int, default=64)
     p.add_argument("--share", type=int, default=1, help="matrices that take turns on the adders")
     p.add_argument("--take", type=int, choices=[1, 2, 4, 8], default=1, help="activation bits that a read is for")
+    p.add_argument("--switch", action="store_true", help="stop the clock of the block between products")
     p.add_argument(
         "--utilization", type=float, default=70, help="cell area over the area left between the arrays, percent"
     )
@@ -636,6 +701,7 @@ def main() -> None:
         f"rom_r{a.rows}_{a.inputs}x{a.neurons}"
         + (f"x{a.share}" if a.share > 1 else "")
         + (f"_b{a.take}" if a.take > 1 else "")
+        + ("_off" if a.switch else "")
         + f"_u{a.utilization:g}"
         + (f"_{a.max_layer}" if a.max_layer != "M7" else "")
         + (f"_a{a.across}" if a.across else "")
@@ -656,7 +722,7 @@ def main() -> None:
         text = text[: text.index("module mlp(")].replace("module mlp_l0_n0(", "module tree(")  # its top comes last
     else:
         text = export_systemverilog(signed_sum(columns, a.take), out, "tree").read_text()
-    sv, total, _ = top(name, a.rows, a.neurons, columns, a.share, a.take)
+    sv, total, _ = top(name, a.rows, a.neurons, columns, a.share, a.take, a.switch)
     (out / "block.sv").write_text(text + sv)
     each = total + BITS - a.take
     y_bits = a.neurons * each
@@ -665,7 +731,14 @@ def main() -> None:
     x[-1] = (1 << BITS) - 1
     chosen = [*range(a.share), 0] if a.share > 1 else None
     (out / "models.v").write_text(MODELS)
-    (out / "tb.v").write_text(testbench(out, x, a.rows, y_bits, chosen=chosen, share=a.share, take=a.take))
+    pause = None
+    if a.switch:  # port x goes on changing between products
+        rng, x_bits = np.random.default_rng(4), columns * a.take
+        pause = [int(rng.integers(1 << 62)) % (1 << x_bits) for _ in range(PAUSE)]
+        if a.share > 1:
+            pause = [word | 1 << x_bits + int(rng.integers(a.share)) for word in pause]
+    bench = testbench(out, x, a.rows, y_bits, chosen=chosen, share=a.share, take=a.take, switch=a.switch, pause=pause)
+    (out / "tb.v").write_text(bench)
     subprocess.run(
         [
             "iverilog",
@@ -685,8 +758,14 @@ def main() -> None:
     )
     log = subprocess.run(["vvp", "-n", "tb.vvp"], cwd=out, check=True, capture_output=True, text=True).stdout
     y = [row @ expert(w, a.rows, a.share, e).T for row, e in zip(x, chosen or [0, 0], strict=True)]
-    if results(log) != [pack(row, each) for row in y]:
+    expected = [pack(row, each) for row in y for _ in range(1 + a.switch)]  # with a switch, before and after a pause
+    if results(log) != expected:
         raise SystemExit(f"{tag}: the hardware does not compute what the golden model does")
+    if a.switch:
+        # One clock for the start, one for each row, and those until the last row is in the totals.
+        product = 1 + BITS // a.take * a.rows + late_clocks(a.share, a.take)
+        if clocks_used(log)[1::2] != [product] * (len(x) - 1) or any(clocks_used(log)[::2]):
+            raise SystemExit(f"{tag}: the clock does not run for {product} clocks per product: {clocks_used(log)}")
     if a.stop == "simulate":
         return
 
@@ -699,6 +778,7 @@ def main() -> None:
         "weights": w.size,
         "share": a.share,
         "take": a.take,
+        "switch": a.switch,
         "arrays": columns * a.share,
         "array_um2": round(size["um2"], 2),
         "drawn_um2": round(size["array_um2"], 2),
@@ -750,6 +830,13 @@ def main() -> None:
         result["um2_per_weight"] = round(result["core_um2"] / w.size, 4)
     (out / "result.json").write_text(json.dumps(result))
     print(json.dumps(result), flush=True)
+    if code:
+        raise SystemExit(f"the layout failed, see {log}")
+    if result.get("overflow"):
+        raise SystemExit("the wires do not fit, try a lower --utilization")
+    # A slower clock does not help against this, and the simulation would not notice.
+    if result.get("global_routed_hold_slack_ps", 0) < 0:
+        raise SystemExit("an input of an array or a register changes too early")
 
 
 if __name__ == "__main__":

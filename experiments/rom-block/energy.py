@@ -4,7 +4,7 @@ The cells, all wires between them and the wires of the bit lines' outputs come f
 simulation of the placed netlist: once with every delay, so glitches are counted, and once with none. What the arrays
 use inside comes from read.py's SPICE runs: so much per read, so much per bit line that falls. Where several matrices
 share the adders, one of them runs. The arrays of the others get no clock and count as using nothing inside. Leakage of
-the arrays is not counted. Prints one line of JSON.
+the arrays is not counted. Then the same for a block that waits after a product. Prints one line of JSON.
 """
 
 import argparse
@@ -24,6 +24,7 @@ from power import MODELS as REGISTERS  # noqa: E402
 from power import fold_wires, input_wires  # noqa: E402
 
 CLOCK_PS, VOLTS = 4000, 0.7
+SETTLE, WAIT = 16, 64  # clocks after a product before the power of a waiting block is measured, and for how long
 
 
 def inside_arrays(w: np.ndarray, x: np.ndarray, rows: int, array: dict, take: int = 1) -> dict[str, float]:
@@ -87,13 +88,16 @@ def main() -> None:
     (out / "delays.sdf").write_text(re.sub(rf'^\(CELL \(CELLTYPE "{name}"\).*?^\)\)\)\n', "", sdf, flags=re.M | re.S))
     netlist = (out / "gates.v").read_text()
     y_bits = int(re.search(r"^ *output \[(\d+):0\] y;", netlist, re.M)[1]) + 1
-    share, take = result.get("share", 1), result.get("take", 1)
+    share, take, switch = result.get("share", 1), result.get("take", 1), result.get("switch", False)
     # The first vector flushes the registers.
     x = np.random.default_rng(3).integers(0, 1 << BITS, size=(2, w.shape[1] // share))
     chosen = [0, share - 1] if share > 1 else None
     reads = BITS // take * rows
     words = stimulus(x, rows, chosen, take)
     wires = input_wires(report, words[reads - 1 :])
+    # The wire that brings the clock, up to the first cell. It charges once per clock, whether the block works or waits.
+    low, high = re.search(r"^Net clk$.*?Total capacitance: ([\d.]+)(?:-([\d.]+))?", report, re.M | re.S).groups()
+    clock_wire = (float(low) + float(high or low)) / 2 * 1e-15 * VOLTS**2
     used = [expert(w, rows, share, e) for e in chosen or [0, 0]]
     expected = [pack(row @ weights.T, y_bits // neurons) for row, weights in zip(x, used, strict=True)]
 
@@ -112,8 +116,9 @@ def main() -> None:
     text = "\n".join(f.read_text() for f in sorted((library / "verilog").glob("*.v")))
     models.write_text("`timescale 1ps/1ps\n" + re.sub(r"`timescale.*", "", text) + registers + MODELS)
 
-    def joules_per_clock(run: str) -> dict[str, float]:
-        delays = run == "with_glitches"
+    def watts(run: str) -> dict[str, list[float]]:
+        """By kind of cell: inside cells, on wires, leakage, all three."""
+        delays, waits = run == "with_glitches", run == "waiting"
         folder = out / run  # both runs write their own stimulus
         folder.mkdir(exist_ok=True)
         vcd, bench, program = (out / f"{run}.{kind}" for kind in ("vcd", "v", "vvp"))
@@ -121,7 +126,8 @@ def main() -> None:
         dump = f'$dumpfile("{vcd}"); $dumpvars(0, dut);'
         delay = round(result["clock_tree_delay_ns"] * 1000) + 55 if delays else 1
         # Slow with delays, so only the vector whose energy is measured. start clears the state, so it is right alone.
-        vectors = x[1:] if delays else x
+        vectors = x[1:] if delays or waits else x
+        pause = np.zeros(SETTLE + WAIT, int) if waits else None
         bench.write_text(
             testbench(
                 folder,
@@ -131,11 +137,13 @@ def main() -> None:
                 CLOCK_PS,
                 annotate,
                 dump,
-                reads * (len(vectors) - 1) + 1,
+                reads + SETTLE if waits else reads * (len(vectors) - 1) + 1,
                 delay,
                 chosen and chosen[-len(vectors) :],
                 share,
                 take,
+                switch,
+                pause,
             )
         )
         command = [
@@ -157,7 +165,8 @@ def main() -> None:
         log = subprocess.run(["vvp", "-n", program], check=True, capture_output=True, text=True).stdout
         if "SDF" in log or "ERROR" in log:
             raise SystemExit(f"delays or weights were not applied: {log[:300]}")
-        if results(log) != expected[-len(vectors) :]:
+        # A block with a switch shows its result again after the pause.
+        if results(log) != expected[-len(vectors) :] * (2 if waits and switch else 1):
             raise SystemExit(f"{block.name}, {run}: the placed gates do not compute what the golden model does")
         report = openroad("measure", IN=out / "gates.odb", VCD=vcd)
         (out / f"{run}.rpt").write_text(report)
@@ -166,23 +175,25 @@ def main() -> None:
         # That line does not notice cells that the tool never visits, which it then counts as zero.
         adders = re.findall(r"^ +(\S+) +(\S+) +\S+ +\S+ +\S+$", report[report.index("ADDERS") :], re.M)
         silent = sum(float(internal) + float(switching) == 0 for internal, switching in adders if internal[0].isdigit())
-        if not adders or silent > len(adders) / 100:
+        if not waits and (not adders or silent > len(adders) / 100):
             raise SystemExit(f"{silent} of {len(adders)} adders have no power")
         vcd.unlink()
-        return {
-            kind: float(watts) * CLOCK_PS * 1e-12
-            for kind, watts in re.findall(
-                r"^(Sequential|Combinational|Clock|Macro) +\S+ +\S+ +\S+ +(\S+)", report, re.M
-            )
-        }
+        lines = re.findall(r"^(Sequential|Combinational|Clock|Macro)((?: +[\d.e+-]+){4})", report, re.M)
+        return {kind: [float(number) for number in numbers.split()] for kind, numbers in lines}
 
-    names = ("glitch_free", "with_glitches")
+    names = ("glitch_free", "with_glitches", "waiting")
     with ThreadPoolExecutor(2) as pool:
-        runs = dict(zip(names, pool.map(joules_per_clock, names), strict=True))
+        found = dict(zip(names, pool.map(watts, names), strict=True))
+    waiting, per_mm2 = found.pop("waiting"), 1e6 / result["core_um2"]
+    runs = {run: {kind: w[-1] * CLOCK_PS * 1e-12 for kind, w in kinds.items()} for run, kinds in found.items()}
+    # Arrays that share adders get no clock while none is chosen. Those of one matrix go on reading without a switch.
+    reading = {} if switch or share > 1 else inside_arrays(used[1], np.zeros_like(x[1]), rows, array, take)
+    idle = sum(inside + wires for inside, wires, *_ in waiting.values()) * CLOCK_PS * 1e-12
+    idle += sum(reading.values()) + clock_wire
     inside = inside_arrays(used[1], x[1], rows, array, take)
     for r in runs.values():
         r["Array_output_wires"] = r.pop("Macro")
-        r.update(inside, Input_wires=wires)
+        r.update(inside, Input_wires=wires + clock_wire)
     per_clock = neurons * result["arrays"] // share * take
     energy = {k: sum(r.values()) / per_clock * 1e15 for k, r in runs.items()}
     print(
@@ -192,7 +203,9 @@ def main() -> None:
                 "vectors_bit_exact": len(x),
                 **{f"{k}_fj_per_weight_bit": round(e, 3) for k, e in energy.items()},
                 "parts_fj": {k.lower(): round(e / per_clock * 1e15, 3) for k, e in runs["with_glitches"].items()},
-                "w_per_mm2_at_1ghz": round(sum(runs["with_glitches"].values()) * 1e9 / result["core_um2"] * 1e6, 2),
+                "w_per_mm2_at_1ghz": round(sum(runs["with_glitches"].values()) * 1e9 * per_mm2, 2),
+                "waiting_w_per_mm2_at_1ghz": round(idle * 1e9 * per_mm2, 5),
+                "cells_leak_w_per_mm2": round(sum(leak for _, _, leak, _ in waiting.values()) * per_mm2, 5),
             }
         )
     )
