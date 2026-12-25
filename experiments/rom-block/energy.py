@@ -95,6 +95,9 @@ def main() -> None:
     reads = BITS // take * rows
     words = stimulus(x, rows, chosen, take)
     wires = input_wires(report, words[reads - 1 :])
+    # The wire that brings the clock, up to the first cell. It charges once per clock, whether the block works or waits.
+    low, high = re.search(r"^Net clk$.*?Total capacitance: ([\d.]+)(?:-([\d.]+))?", report, re.M | re.S).groups()
+    clock_wire = (float(low) + float(high or low)) / 2 * 1e-15 * VOLTS**2
     used = [expert(w, rows, share, e) for e in chosen or [0, 0]]
     expected = [pack(row @ weights.T, y_bits // neurons) for row, weights in zip(x, used, strict=True)]
 
@@ -185,11 +188,12 @@ def main() -> None:
     runs = {run: {kind: w[-1] * CLOCK_PS * 1e-12 for kind, w in kinds.items()} for run, kinds in found.items()}
     # Arrays that share adders get no clock while none is chosen. Those of one matrix go on reading without a switch.
     reading = {} if switch or share > 1 else inside_arrays(used[1], np.zeros_like(x[1]), rows, array, take)
-    idle = sum(inside + wires for inside, wires, *_ in waiting.values()) * CLOCK_PS * 1e-12 + sum(reading.values())
+    idle = sum(inside + wires for inside, wires, *_ in waiting.values()) * CLOCK_PS * 1e-12
+    idle += sum(reading.values()) + clock_wire
     inside = inside_arrays(used[1], x[1], rows, array, take)
     for r in runs.values():
         r["Array_output_wires"] = r.pop("Macro")
-        r.update(inside, Input_wires=wires)
+        r.update(inside, Input_wires=wires + clock_wire)
     per_clock = neurons * result["arrays"] // share * take
     energy = {k: sum(r.values()) / per_clock * 1e15 for k, r in runs.items()}
     print(
