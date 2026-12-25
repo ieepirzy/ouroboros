@@ -114,7 +114,7 @@ Autoregressive generation with a small language model, starting at millions of p
 
 **What is decided.** The dies are cut between layers 20 and 21, so a token crosses once. The KV cache is in HBM beside each die, not on it. Later rounds double the number of parameters each time, with what the round before taught us. Six doublings lead from 35 billion to 2.4 trillion.
 
-**Where it stands.** Weights and the state of one conversation take an estimated 1,157 mm² of the 1,430 that two dies leave for them, and a token takes 100 µs. Of that, 10 µs for attention arithmetic and everything else is a guess. The speed comes from ROM blocks that read whole activations, which are laid out. The matrix products take about 4 W. Waiting blocks would add about 1,600 W, but each has a switch that stops its clock, which leaves 0.4 W and up to about 2 W of leakage. The estimate, how it scales and its limits are in [experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md#two-dies-and-beyond).
+**Where it stands.** Weights and the state of one conversation take an estimated 1,152 mm² of the 1,430 that two dies leave for them, and a token takes 100 µs. Of that, 10 µs for attention arithmetic and everything else is a guess. The speed comes from ROM blocks that read whole activations, which are laid out. The matrix products take about 4 W. Waiting blocks would add about 1,600 W, but each has a switch that stops its clock, which leaves 0.4 W and up to about 2 W of leakage. The estimate, how it scales and its limits are in [experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md#two-dies-and-beyond).
 
 - [x] Lay out a ROM block whose adders serve several experts. It decides whether the model fits: without sharing it takes over 1,900 mm². [Done](experiments/rom-block/README.md#several-matrices-on-one-set-of-adders) with 4, 8 and 16 experts, 1 to 5% larger than estimated
 - [x] Read whole activations instead of one bit at a time. [Done](experiments/rom-block/README.md#whole-activations-at-once): 8 to 10 times faster, for 1.1 times the area where 16 matrices share adders
@@ -124,7 +124,7 @@ Autoregressive generation with a small language model, starting at millions of p
   - [ ] Measure Ternii's nine-level weights with thinking on, beside the original
   - [ ] The same kind of weights in the mix that fits on two dies
 - [x] Record which experts are used together, by running the model. [Done](experiments/qwen4-on-a-chip/README.md#which-experts-are-used-together) on six kinds of text: with 16 experts per set of adders a layer needs 1.63 turns, not 1.98
-- [ ] Lay out blocks with 32 experts per set of adders. By estimate, all expert weights at nine levels fit on two dies only with these. The next doublings need 17 or 18
+- [x] Lay out blocks with 32 experts per set of adders. [Done](experiments/rom-block/README.md#32-matrices-on-one-set-of-adders): 9 to 12% less area per weight than with 16. By estimate, all expert weights at nine levels fit on two dies only with these
 - [ ] The same recording on text the model writes itself
 - [ ] Ops: linear attention with a state (Gated DeltaNet), sparse attention, low-rank mixing of residual branches, top-8 routing
 - [ ] Token embedding, n-gram table (20 billion parameters, read and never multiplied), KV cache and possibly rarely used experts in memory outside the chip, with an interface to it

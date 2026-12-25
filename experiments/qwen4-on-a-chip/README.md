@@ -78,7 +78,7 @@ What would make room for the rest, from the 806 mm²:
 | Leave the less used half of the experts outside the chip | 292 mm² | A token needs 66 to 85 of its 320 experts from there, 50 to 60 MB. They also need hardware that can compute any expert |
 | Every expert ternary, none with five levels | 82 mm² | Quality, not measured |
 | Nine levels, not 27, for what every token uses | 63 mm² | Quality, not measured |
-| 32 experts per set, not 16 | 39 mm² | 4% of the speed. Not laid out yet |
+| 32 experts per set, not 16 | 39 mm² | 4% of the speed |
 
 The last three together bring it to 626 mm² and leave about 190 mm² for the rest of the chip.
 
@@ -168,23 +168,23 @@ Added on 2026-12-24. The target is now 10,000 tokens per second for one conversa
 
 | | |
 |---|---|
-| Area | 1,157 mm², of the 1,430 that two dies leave after 100 mm² each for the rest |
+| Area | 1,152 mm², of the 1,430 that two dies leave after 100 mm² each for the rest |
 | Time per token | 64 µs in matrix products, 26 waiting for keys and values, 10 for everything else (a guess) |
 | Energy per token | 0.43 mJ in matrix products, about 4 W at full speed, and 0.65 mJ for keys and values |
 | Crossing between the dies | once per token, about 16 KB |
 
 - **One layer works at a time.** The next token depends on the last, so one conversation cannot fill the chip. Others can use the idle layers. Memory then limits all of them together to about 78,000 tokens per second with one stack per die.
 - **Idle blocks must have their clock off.** Without [a switch](../rom-block/README.md#a-switch-for-the-clock) the waiting blocks would take about 1,600 W, over 300 times what the matrix products need, because most of them would go on reading their weights. With one they take 0.4 W, and leakage up to about 2 W more at 25 °C.
-- **A second stack per die is worth its place, four are not.** Two make the wait for keys and values half as long, which leaves 112 mm² more. For a model of this size four gain only 35 beyond that.
+- **A second stack per die is worth its place, four are not.** Two make the wait for keys and values half as long, which leaves 111 mm² more. For a model of this size four gain only 27 beyond that.
 
 **More experts cost area, not speed.** A token uses 8 of them however many there are. With only experts added to Qwen4, and at most 32 on each set of adders:
 
 | Parameters | Dies | Weights and state | Experts per layer |
 |---|---|---|---|
-| 35 B | 2 | 1,157 mm² | 256 |
-| 70 B | 3 | 1,843 mm² | 544 |
-| 140 B | 5 | 3,170 mm² | 1,088 |
-| 280 B | 10 | 6,102 mm² | 2,304 |
+| 35 B | 2 | 1,152 mm² | 256 |
+| 70 B | 3 | 1,837 mm² | 544 |
+| 140 B | 5 | 3,161 mm² | 1,088 |
+| 280 B | 10 | 6,081 mm² | 2,304 |
 
 Two dies hold up to about 51 B this way, or 57 B with two stacks each.
 
@@ -198,7 +198,7 @@ Two dies hold up to about 51 B this way, or 57 B with two stacks each.
 
 They do not have sparse attention, so this is about their size and not about running them. As published, the largest would read 6 GB per token in a conversation of 131,072 tokens, and stay below about 520 tokens per second.
 
-The areas follow a line through the four blocks laid out with whole activations, which gives each of them within 3%. The largest shared block, the shape of two thirds of the expert weights, is the one it makes 2.6% too small.
+The areas follow a line through the six blocks laid out with whole activations, which gives each of them within 3%. The block with 2,048 inputs and 16 matrices, the shape of two thirds of the expert weights, is the one it makes 2.6% too small.
 
 What this leaves open: turns for other numbers of experts assume that sets learned for them save as much as for Qwen4, above 32 weights per read the clock is a guess, 17 and 18 experts on a set of adders are not laid out, and nor is any block wider than 2,048 inputs. `test_scale.py` checks the shapes against the checkpoint and the names of the models, the turns against a simulation, and the choice of blocks against every combination.
 
@@ -224,16 +224,16 @@ Ternii's is the closest to what this chip computes: whole numbers of nine or 27 
 
 | Experts | Digits per weight | 1 stack per die | 2 stacks | 2 stacks, 32 experts per set |
 |---|---|---|---|---|
-| T-Qwen4, 8.9 GB | 1.18 | 1,157 on 2 | 1,045 on 2 | 1,002 on 2 |
-| Half at nine levels, half ternary | 1.50 | 1,310 on 2 | 1,199 on 2 | 1,143 on 2 |
-| **All at nine levels** | 2.00 | 1,553 on 3 | 1,441 on 3 | **1,366 on 2** |
-| Ternii's mix | 2.22 | 1,658 on 3 | 1,546 on 3 | 1,462 on 3 |
+| T-Qwen4, 8.9 GB | 1.18 | 1,152 on 2 | 1,041 on 2 | 998 on 2 |
+| Half at nine levels, half ternary | 1.50 | 1,306 on 2 | 1,194 on 2 | 1,140 on 2 |
+| **All at nine levels** | 2.00 | 1,549 on 3 | 1,436 on 3 | **1,362 on 2** |
+| Ternii's mix | 2.22 | 1,654 on 3 | 1,541 on 3 | 1,459 on 3 |
 
 What every token uses is counted with 27 levels in all of them. Two dies have room for 1,430 mm². The formula is up to 3% off for single blocks, which is 40 mm² here, so the close cases could go either way.
 
-- **With 16 experts on each set of adders, all expert weights at nine levels just miss two dies**, by 11 mm², if each die has two stacks of memory. With one stack 74% of them can have nine.
-- **With 32, all of them fit, and 14% can have 27.** That is close to Ternii's mix, which has 22%. No block with 32 is laid out yet.
-- **27 or 81 levels for the rest?** 81 would leave only 72% of the experts at nine, with 16 per set and two stacks. T-Qwen4's two files use the same formats for everything but the experts, and the larger one does better. So the experts seem to deserve the area.
+- **With 16 experts on each set of adders, all expert weights at nine levels just miss two dies**, by 6 mm², if each die has two stacks of memory. With one stack 75% of them can have nine.
+- **With 32, all of them fit, and 15% can have 27.** That is close to Ternii's mix, which has 22%. Two such blocks are [laid out](../rom-block/README.md#32-matrices-on-one-set-of-adders), and are as large as the formula says, within 2%.
+- **27 or 81 levels for the rest?** 81 would leave only 73% of the experts at nine, with 16 per set and two stacks. T-Qwen4's two files use the same formats for everything but the experts, and the larger one does better. So the experts seem to deserve the area.
 - **The mixing matrices are the expensive part of the rest.** They are 1% of the weights, but stand in shallow arrays because four of the nine products that wait for each other are theirs. Each digit more for them alone takes 48 mm². Ternii keeps them at 8 bits, six digits, which would take a third die.
 
 **What to measure first.** Ternii's weights with thinking on, beside the original: how far their predictions are apart on the original's own reasoning, how many answers finish, and how long they are. If they hold up, the next step is the same kind of weights in the mix that fits. This needs a GPU with about 80 GB or more.
@@ -244,7 +244,7 @@ The areas are from `scale.py`, the losses from the publishers' pages. The levels
 
 - **T-Qwen4's weights expect transformed inputs**, which nothing here provides. See [Better weights](#better-weights).
 - **Scale factors are an estimate**, and the least certain large number here. T-Qwen4 has one per 128 weights. We count 8 bits of ROM and one more running total per neuron for them.
-- **Shared blocks hold ternary weights only.** For five and 27 levels the budget repeats them per digit. 32 experts per set continues the trend of 4 to 16.
+- **Shared blocks hold ternary weights only.** For five and 27 levels the budget repeats them per digit. 32 experts per set continues the trend of 4 to 16 here. For whole activations they are [laid out](../rom-block/README.md#32-matrices-on-one-set-of-adders).
 - **Blocks are one layout each, 64 neurons**, in a library no foundry has. Matrices with 256, 4,096 and 8,192 inputs are outside what we have laid out.
 - **The power assumes that a block without work has its clock off.** Blocks that read whole activations are laid out with [a switch](../rom-block/README.md#a-switch-for-the-clock) that does it. The one-bit blocks are not. The wires that bring the clock to every block are not counted.
 - **The recorded model reads, it does not write.** All six texts were written by others. The long reasoning of the model itself, probably most of what a chip would compute, is not among them.

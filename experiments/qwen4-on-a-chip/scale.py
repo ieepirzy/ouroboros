@@ -45,6 +45,9 @@ WHOLE = [
     (64, 2048, 1, 15627.5 / 131072, 1.312, 40.8, 3.25, 0.00039),
     (256, 2048, 16, 31469.2 / 2097152, 1.099, 64.5, 0.273, 0.0002),
     (256, 512, 16, 8364.5 / 524288, 0.891, 92.6, 0.648, 0.00049),
+    # Laid out with a switch only. What they would take without one is that of 16 matrices, which is too much.
+    (256, 2048, 32, 57030.6 / 4194304, 1.147, 69.4, 0.273, 0.00018),
+    (256, 512, 32, 14702.2 / 1048576, 0.971, 96.8, 0.648, 0.00039),
 ]
 ALONE, SHARED = [w for w in WHOLE if w[2] == 1], [w for w in WHOLE if w[2] > 1]
 ROWS = (16, 32, 64, 128, 256)
@@ -188,7 +191,8 @@ def clock_ns(m: Matrix, rows: int, take: int) -> float:
     """More weights per read make a deeper adder tree with longer wires. Above 32 that is a guess."""
     if take == 1:
         return SHARED_CLOCK if m.share > 1 else CLOCK[256 if rows == 256 else 64]
-    (_, _, _, _, narrow, *_), (_, _, _, _, wide, *_) = ALONE
+    narrow = max(w[4] for w in WHOLE if w[0] == 256)  # 8 weights of each neuron per read, or 2
+    wide = max(w[4] for w in WHOLE if w[0] == 64)  # 32
     return max(ARRAY_CLOCK, narrow + (wide - narrow) / 2 * math.log2(m.inputs / rows / 8))
 
 
@@ -295,6 +299,8 @@ def power(model: Model, plan: Plan) -> tuple[float, float, float, float]:
         for m in matrices:
             # Between and beyond the layouts: on a line through 1 / inputs if shared, through the depth if not.
             x, laid = (1 / m.inputs, SHARED) if m.share > 1 else (rows, ALONE)
+            if m.share > 1:
+                laid = [w for w in SHARED if w[2] == (32 if m.share > 16 else 16)]
             at = [1 / w[1] if m.share > 1 else w[0] for w in laid]
             energy, *waiting = (np.polyval(np.polyfit(at, [w[i] for w in laid], 1), x) for i in (5, 6, 7))
             part = model.used / model.experts if m.share > 1 else 1

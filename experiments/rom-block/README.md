@@ -185,6 +185,27 @@ pytest test_block.py -k switch           # mistakes made on purpose in the switc
 
 `block.py` counts the clocks that a block gets for each product, and there is not one too many. Then it lets the block wait while the inputs go on changing, and checks that the clock stands still and the result is the same afterwards.
 
+## 32 matrices on one set of adders
+
+Added on 2026-12-25. Better weights for Qwen4 need [more ternary digits](../qwen4-on-a-chip/README.md#better-weights), and so more area per expert. Twice as many matrices on the same adders win some of it back. 256 rows, whole activations, with the switch, 64 neurons:
+
+| Inputs | Matrices | µm² per weight | One clock | Energy per weight and 8-bit activation |
+|---|---|---|---|---|
+| 2,048 | 16 | 0.0150 | 1.10 ns | 64.5 fJ |
+| 2,048 | 32 | **0.0136** | 1.15 ns | 69.4 fJ |
+| 512 | 16 | 0.0160 | 0.89 ns | 92.6 fJ |
+| 512 | 32 | **0.0140** | 0.97 ns | 96.8 fJ |
+
+- **9 and 12% less area per weight**, for clocks 4 and 9% longer and 8 and 5% more energy. The array alone is 0.0116 µm², so 64 matrices would win less.
+- **What it costs in speed is mostly not the clock.** Two experts that a token needs at once meet on the same adders more often. `scale.py` counts that.
+
+```sh
+python block.py --take 8 --switch --rows 256 --inputs 2048 --share 32 --utilization 62 --period-ns 1.1 --max-layer M9
+python block.py --take 8 --switch --rows 256 --inputs 512 --share 32 --utilization 85 --period-ns 1.1 --max-layer M9
+```
+
+Checked like the others: every matrix before mapping, two random products on the placed gates.
+
 ## What would change the answer
 
 The lever is the number of bits each weight sends to the adders. One way to pull it, not tried here: let a ROM row hold the *sum* of a few weights instead of one weight. The activation bits of four inputs pick one of 15 rows, and what comes out is their sum of four weights in 4 bits, not 8 bits to be added. By count that halves the adders, but the array grows at least 7.5 times, which would about double the block. Pairs of weights save a quarter of the adders for 2.25 times the array. Whether either pays is open.

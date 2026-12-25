@@ -132,5 +132,5 @@ def test_too_fast_is_not_possible():
 def test_a_product_with_whole_activations_takes_an_eighth_of_the_clocks():
     m = [Matrix("", 2048, 64, 1)]
     assert product_us(m, 256, 1) / product_us(m, 256, BITS) == pytest.approx(
-        (2048 + 6) * 1.385 / (262 * 1.108), rel=0.02
+        (2048 + 6) * 1.404 / (262 * 1.147), rel=0.001
     )
