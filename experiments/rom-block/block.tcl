@@ -173,8 +173,8 @@ report_checks -path_delay min
 # A slower clock does not help against this, and the simulation would not notice.
 if {$::env(BANKS) && $hold < 0} { error "an input changes too early" }
 set slew 0
-foreach array [get_cells rom*] {
-  set slew [expr {max($slew, [get_property [get_pins [get_property $array full_name]/ck] slew_max])}]
+for {set i 0} {$i < $n} {incr i} {
+  set slew [expr {max($slew, [get_property [get_pins rom$i/ck] slew_max])}]
 }
 puts "RESULT array_clock_slew_ps [format %.0f $slew]"
 # Both stop the run if an array or a row of cells is cut off.
