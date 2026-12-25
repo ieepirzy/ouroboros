@@ -254,7 +254,7 @@ What every token uses is counted with 27 levels in all of them. Two dies have ro
 - **27 or 81 levels for the rest?** 81 would leave only 73% of the experts at nine, with 16 per set and two stacks. T-Qwen4's two files use the same formats for everything but the experts, and the larger one does better. So the experts seem to deserve the area.
 - **The mixing matrices are the expensive part of the rest.** They are 1% of the weights, but stand in shallow arrays because four of the nine products that wait for each other are theirs. Each digit more for them alone takes 48 mm². Ternii keeps them at 8 bits, six digits, which would take a third die.
 
-**What to measure first.** Ternii's weights with thinking on, beside the original: how far their predictions are apart on the original's own reasoning, how many answers finish, and how long they are. If they hold up, the next step is the same kind of weights in the mix that fits. This needs a GPU with about 80 GB or more.
+**What to measure first.** Ternii's weights with thinking on, beside the original: how far their predictions are apart on the original's own reasoning, how many answers finish, and how long they are. If they hold up, the next step is the same kind of weights in the mix that fits. This needs a GPU with about 80 GB or more. The [scripts for it](quality/README.md) are ready, and have not run on Qwen4 yet.
 
 The areas are from `scale.py`, the losses from the publishers' pages. The levels of Ternii's file and the list of transformed tensors are from the headers of the two files, read on 2026-12-25.
 
