@@ -178,6 +178,7 @@ A lower supply voltage would help both about equally, so it does not change the 
 - **The arrays leak**, about 0.35 µW each at 25 °C, whether they are read or not. That is little next to a busy block and a lot in a chip where most blocks wait. The energies above leave it out.
 - **SPICE runs at the typical corner only.** The latch opens after a fixed number of gate delays. A real chip needs margin for variation there, which costs speed. With 16 rows the latch opens about 1 ps before the slowest bit line settles, so that one has none.
 - Global routing with no overflow on M2 to M9, as for the best logic blocks. Detailed routing was not run. We did not search for the densest fill that still fits, so somewhat denser ROM blocks may.
+- **In the layout with 16 rows one input changes 1.8 ps too early** for the 30 ps that its array asks for. We found this later. `block.py` now ends with an error in such a case.
 - Random weights, one placement per case, and a predictive library that no foundry has.
 - The logic block spans 256 inputs, the ROM neurons up to 2,560. Joining ten logic blocks takes extra adders, which are not included.
 - Attention, the KV cache and everything else on a chip are not included. They count the same for both.

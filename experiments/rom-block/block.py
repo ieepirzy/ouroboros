@@ -830,6 +830,13 @@ def main() -> None:
         result["um2_per_weight"] = round(result["core_um2"] / w.size, 4)
     (out / "result.json").write_text(json.dumps(result))
     print(json.dumps(result), flush=True)
+    if code:
+        raise SystemExit(f"the layout failed, see {log}")
+    if result.get("overflow"):
+        raise SystemExit("the wires do not fit, try a lower --utilization")
+    # A slower clock does not help against this, and the simulation would not notice.
+    if result.get("global_routed_hold_slack_ps", 0) < 0:
+        raise SystemExit("an input of an array or a register changes too early")
 
 
 if __name__ == "__main__":
