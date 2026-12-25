@@ -108,24 +108,28 @@ Autoregressive generation with a small language model, starting at millions of p
 
 **Exit:** a small transformer generates text in simulation and on FPGA, bit-exact against the golden model.
 
-## Milestone: Qwen4-35B on one chip
+## Milestone: Qwen4-35B at 10,000 tokens per second
 
-[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) with all of its layers on one full-size die (815 mm², 7 nm class). It is a current open model with 256 experts per layer, so it tests what Phase III needs at a size where one die is within reach. It sits between the phases: it needs the op library and the ROM backend of Phase II, and the first items of Phase III.
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) on two full-size dies (815 mm² each, 7 nm class), at 10,000 tokens per second for a single conversation. That is the class of speed Taalas reports for smaller models. It is a current open model with 256 experts per layer, so it tests what Phase III needs at a size that is within reach. It sits between the phases: it needs the op library and the ROM backend of Phase II, and the first items of Phase III.
 
-**Where it stands.** The weights take an estimated 796 mm² in mask ROM, if 16 experts share each set of adders and weights are stored in about two bits. The state of one conversation takes 10 mm² of SRAM, and the KV cache is in memory chips beside the die. That leaves 9 mm² for everything else, which is not enough. Three known changes would bring the 806 to about 630, two of them at a cost in quality that is not measured. The budget, its levers and its limits are in [experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md).
+**What is decided.** The dies are cut between layers 20 and 21, so a token crosses once. The KV cache is in HBM beside each die, not on it. Later rounds double the number of parameters each time, with what the round before taught us. Six doublings lead from 35 billion to 2.4 trillion.
+
+**Where it stands.** Weights and the state of one conversation take an estimated 1,182 mm² of the 1,430 that two dies leave for them, and a token takes 100 µs. Of that, 10 µs for attention arithmetic and everything else is a guess. The speed comes from ROM blocks that read whole activations, which are laid out. The clock trees would take about 200 W if they never stopped, against 5 W for the matrix products. The estimate, how it scales and its limits are in [experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md#two-dies-and-beyond).
 
 - [x] Lay out a ROM block whose adders serve several experts. It decides whether the model fits: without sharing it takes over 1,900 mm². [Done](experiments/rom-block/README.md#several-matrices-on-one-set-of-adders) with 4, 8 and 16 experts, 1 to 5% larger than estimated
-- [ ] Bring everything that holds weights or the state of a conversation to 700 mm² or less, so that about 100 mm² is left for the rest
+- [x] Read whole activations instead of one bit at a time. [Done](experiments/rom-block/README.md#whole-activations-at-once): 8 to 10 times faster, for 1.1 times the area where 16 matrices share adders
+- [ ] A switch that turns off the clock of a block without work, in the layouts and in the energy measurements
+- [ ] Attention arithmetic, control and the interfaces to HBM and the other die, in 100 mm² per die and 10 µs per token
 - [ ] A weight format this hardware can compute, with its quality measured on this model: ternary digits, and scale factors for groups of weights
 - [x] Record which experts are used together, by running the model. [Done](experiments/qwen4-on-a-chip/README.md#which-experts-are-used-together) on six kinds of text: with 16 experts per set of adders a layer needs 1.63 turns, not 1.98
-- [ ] Lay out blocks with 32 experts per set of adders. Estimated to save 39 mm² for 4% of the speed
+- [ ] Lay out blocks with 32 experts per set of adders. Estimated to save 39 mm² for 4% of the speed on one die. The next doublings need 17 or 18
 - [x] The same recording on text the model writes itself. [Done](experiments/qwen4-on-a-chip/README.md#when-the-model-writes): sets of experts learned from both need 1.62 turns there and 1.64 in reading
 - [ ] Ops: linear attention with a state (Gated DeltaNet), sparse attention, low-rank mixing of residual branches, top-8 routing
 - [ ] Token embedding, n-gram table (20 billion parameters, read and never multiplied), KV cache and possibly rarely used experts in memory outside the chip, with an interface to it
 - [ ] Rows per bit line and sharing chosen per matrix by the compiler (`OPT-06`, `OPT-09`)
 - [ ] One whole layer, bit-exact against the golden model in simulation
 
-**Exit:** every block of the chip laid out, together within one die, and the model generating text in simulation, bit-exact against the golden model. A fabricated chip is a separate decision that needs a commercial process.
+**Exit:** every block of the chip laid out, together within two dies, at 10,000 tokens per second by timing analysis, and the model generating text in simulation, bit-exact against the golden model. A fabricated chip is a separate decision that needs a commercial process.
 
 ## Phase III: Frontier architectures
 
@@ -156,7 +160,7 @@ These run alongside the phases and produce results in their own right.
 
 Ideas that are interesting but not scheduled:
 
-- Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile. The measured trade is a quarter of the area for six times the energy per use ([experiments/rom-block](experiments/rom-block/README.md)). It does not pay for Qwen4-35B on one die, which is short of area and not of energy ([experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md#which-experts-are-used))
+- Placing weights by how often they are used: always-active weights in logic, rarely used experts in dense storage, chosen from a routing profile. The measured trade is a quarter of the area for six times the energy per use ([experiments/rom-block](experiments/rom-block/README.md)). It does not pay for Qwen4-35B, which is short of area and not of energy ([experiments/qwen4-on-a-chip](experiments/qwen4-on-a-chip/README.md#which-experts-are-used))
 - Several activation bits, or whole activations, per row read: products made once per input and selected by the weight, as in Taalas's patent ([docs/related-work.md](docs/related-work.md#taalas)). Speed, for wider adders and more wires
 - Several activation bits per clock instead of one (digit-serial), as a width between bit-serial and fully parallel. Shared sums of two save nothing on one-bit values and more on wider ones ([experiments/sharing-scale](experiments/sharing-scale/README.md))
 - Sharing sums only within groups of about 128 neurons. Beyond that the wires cost more than the adders saved ([experiments/wide-layer-layout](experiments/wide-layer-layout/README.md))
